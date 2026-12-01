@@ -29,8 +29,22 @@ from zerodha_charges import (
     STT_SELL_RATE,
 )
 
-# Sparse 2025 months (< 18 trading days or missing monthly expiry file)
+# Known sparse months; also detected dynamically via get_sparse_months() (< 15 trading days or pre-UDiFF Legacy < 2024-08)
 SPARSE_MONTHS = {"2025-03", "2025-04", "2025-05", "2025-06", "2025-09", "2025-10", "2025-11", "2025-12"}
+
+
+def get_sparse_months(store: BhavcopyStore) -> set[str]:
+    """Return months that have < 15 trading days or pre-UDiFF Legacy format (< 2024-08)."""
+    if not store.index:
+        return set(SPARSE_MONTHS)
+    counts: Dict[str, int] = defaultdict(int)
+    for d in store.index.files_by_date:
+        counts[d[:7]] += 1
+    sparse = set(SPARSE_MONTHS)
+    for ym, cnt in counts.items():
+        if cnt < 15 or ym < "2024-08":
+            sparse.add(ym)
+    return sparse
 
 V3_PRESETS = [
     {
@@ -728,7 +742,28 @@ def _summarize_monthly(vals: List[float], margin: float, trades: List[dict]) -> 
     }
 
 
-def run_v3_portfolio_backtest(store: BhavcopyStore, params: Dict[str, Any]) -> Dict[str, Any]:
+def load_v3_slice(
+    store: BhavcopyStore,
+    dates: Optional[List[str]] = None,
+) -> Tuple[Dict[str, Dict[str, DaySymbolData]], Dict[str, Dict[str, DaySymbolData]]]:
+    """Load and return the 54-symbol (BANKNIFTY, NIFTY, NIFTY50) slice across all dates once."""
+    if dates is None:
+        dates = sorted(store.index.files_by_date.keys()) if store.index else []
+    return _load_slice(store, dates, True, True, True)
+
+
+def _num_param(params: Dict[str, Any], key: str, default: float, cast=float):
+    val = params.get(key)
+    if val is None or val == "":
+        return cast(default)
+    return cast(val)
+
+
+def run_v3_portfolio_backtest(
+    store: BhavcopyStore,
+    params: Dict[str, Any],
+    preloaded_slice: Optional[Tuple[Dict[str, Dict[str, DaySymbolData]], Dict[str, Dict[str, DaySymbolData]]]] = None,
+) -> Dict[str, Any]:
     """Run the V3 Multi-Engine All-Weather Strategy with Base + Stress comparison."""
     if not store.index or not store.index.months:
         return {"error": "No Bhavcopy data loaded."}
@@ -740,12 +775,12 @@ def run_v3_portfolio_backtest(store: BhavcopyStore, params: Dict[str, Any]) -> D
         from_month, to_month = to_month, from_month
 
     complete_only = bool(params.get("complete_only", True))
-    eval_months = [
-        m for m in all_months
-        if from_month <= m <= to_month and (not complete_only or m not in SPARSE_MONTHS)
-    ]
+    sparse_set = get_sparse_months(store)
+    in_range = [m for m in all_months if from_month <= m <= to_month]
+    skipped_sparse = [m for m in in_range if complete_only and m in sparse_set]
+    eval_months = [m for m in in_range if not complete_only or m not in sparse_set]
     if not eval_months:
-        return {"error": "No valid months in selected range."}
+        return {"error": "No valid months in selected range (try unchecking 'Complete-data months only')."}
 
     e1_on = bool(params.get("e1_on", True))
     e2_on = bool(params.get("e2_on", True))
@@ -754,40 +789,43 @@ def run_v3_portfolio_backtest(store: BhavcopyStore, params: Dict[str, Any]) -> D
     if not any((e1_on, e2_on, e3_on, e4_on)):
         return {"error": "Enable at least one strategy engine."}
 
-    e1_lots = max(1, int(params.get("e1_lots") or 1))
-    e2_lots = max(1, int(params.get("e2_lots") or 1))
-    e3_lots = max(1, int(params.get("e3_lots") or 1))
-    e4_lots = max(1, int(params.get("e4_lots") or 1))
+    e1_lots = max(1, _num_param(params, "e1_lots", 1, int))
+    e2_lots = max(1, _num_param(params, "e2_lots", 1, int))
+    e3_lots = max(1, _num_param(params, "e3_lots", 1, int))
+    e4_lots = max(1, _num_param(params, "e4_lots", 1, int))
 
-    e1_dte = max(5, min(18, int(params.get("e1_dte") or 14)))
-    e1_sl = float(params.get("e1_sl") or 0.75)
-    e1_pt = float(params.get("e1_pt") if params.get("e1_pt") is not None else 40.0)
+    e1_dte = max(5, min(18, _num_param(params, "e1_dte", 14, int)))
+    e1_sl = _num_param(params, "e1_sl", 0.75, float)
+    e1_pt = _num_param(params, "e1_pt", 40.0, float)
 
-    e2_dte = max(5, min(18, int(params.get("e2_dte") or 14)))
-    e2_otm = max(0, min(4, int(params.get("e2_otm") if params.get("e2_otm") is not None else 2)))
-    e2_sl = float(params.get("e2_sl") or 0.75)
-    e2_pt = float(params.get("e2_pt") if params.get("e2_pt") is not None else 0.0)
+    e2_dte = max(5, min(18, _num_param(params, "e2_dte", 14, int)))
+    e2_otm = max(0, min(4, _num_param(params, "e2_otm", 2, int)))
+    e2_sl = _num_param(params, "e2_sl", 0.75, float)
+    e2_pt = _num_param(params, "e2_pt", 0.0, float)
 
-    e3_dte = max(1, min(5, int(params.get("e3_dte") or 3)))
-    e3_otm = max(0, min(4, int(params.get("e3_otm") if params.get("e3_otm") is not None else 2)))
-    e3_wing = max(2, min(12, int(params.get("e3_wing") or 8)))
-    e3_mtm_sl = float(params.get("e3_mtm_sl") or 125.0)
+    e3_dte = max(1, min(5, _num_param(params, "e3_dte", 3, int)))
+    e3_otm = max(0, min(4, _num_param(params, "e3_otm", 2, int)))
+    e3_wing = max(2, min(12, _num_param(params, "e3_wing", 8, int)))
+    e3_mtm_sl = _num_param(params, "e3_mtm_sl", 125.0, float)
 
-    e4_dte = max(5, min(14, int(params.get("e4_dte") or 7)))
-    e4_otm = max(0, min(3, int(params.get("e4_otm") if params.get("e4_otm") is not None else 1)))
-    e4_top_k = max(3, min(30, int(params.get("e4_top_k") or 10)))
-    e4_min_vol = max(20, int(params.get("e4_min_vol") or 200))
-    e4_sl = float(params.get("e4_sl") or 0.75)
-    e4_pt = float(params.get("e4_pt") if params.get("e4_pt") is not None else 45.0)
-    e4_max_trend = float(params.get("e4_max_trend") or 5.0)
-    e4_min_ivhv = float(params.get("e4_min_ivhv") or 0.95)
+    e4_dte = max(5, min(14, _num_param(params, "e4_dte", 7, int)))
+    e4_otm = max(0, min(3, _num_param(params, "e4_otm", 1, int)))
+    e4_top_k = max(1, min(50, _num_param(params, "e4_top_k", 10, int)))
+    e4_min_vol = max(0, _num_param(params, "e4_min_vol", 200, int))
+    e4_sl = _num_param(params, "e4_sl", 0.75, float)
+    e4_pt = _num_param(params, "e4_pt", 45.0, float)
+    e4_max_trend = _num_param(params, "e4_max_trend", 5.0, float)
+    e4_min_ivhv = _num_param(params, "e4_min_ivhv", 0.95, float)
 
     stress_mode = str(params.get("stress_mode") or "base")  # "base" | "harsh"
-    sl_slip = float(params.get("sl_slip_pct") if params.get("sl_slip_pct") is not None else (0.03 if stress_mode == "harsh" else 0.0))
-    leg_slip = float(params.get("leg_slip_pct") if params.get("leg_slip_pct") is not None else (0.005 if stress_mode == "harsh" else 0.0))
+    sl_slip = _num_param(params, "sl_slip_pct", 0.03 if stress_mode == "harsh" else 0.0, float)
+    leg_slip = _num_param(params, "leg_slip_pct", 0.005 if stress_mode == "harsh" else 0.0, float)
 
     all_dates = sorted(store.index.files_by_date.keys())
-    idx_data, stk_data = _load_slice(store, all_dates, e1_on, (e2_on or e3_on), e4_on)
+    if preloaded_slice is not None:
+        idx_data, stk_data = preloaded_slice
+    else:
+        idx_data, stk_data = _load_slice(store, all_dates, e1_on, (e2_on or e3_on), e4_on)
 
     def _run_scenario(s_sl_slip: float, s_leg_slip: float) -> Dict[str, Any]:
         e_monthly: Dict[str, Dict[str, float]] = {k: {m: 0.0 for m in eval_months} for k in ("E1", "E2", "E3", "E4")}
@@ -912,6 +950,7 @@ def run_v3_portfolio_backtest(store: BhavcopyStore, params: Dict[str, Any]) -> D
 
     return {
         "eval_months": eval_months,
+        "skipped_sparse_months": skipped_sparse,
         "stress_mode": stress_mode,
         "sl_slip_pct": sl_slip,
         "leg_slip_pct": leg_slip,

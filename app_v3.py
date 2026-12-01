@@ -13,7 +13,13 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict
 
-from backtester_v3 import SPARSE_MONTHS, V3_PRESETS, run_v3_portfolio_backtest
+from backtester_v3 import (
+    V3_PRESETS,
+    _num_param,
+    get_sparse_months,
+    load_v3_slice,
+    run_v3_portfolio_backtest,
+)
 from bhavcopy_loader import BhavcopyStore
 from cache_store import DEFAULT_CACHE_DB, PersistentCache, make_backtest_cache_key
 
@@ -39,6 +45,7 @@ class AppStateV3:
         self.cache = PersistentCache(cache_db_path)
         self.store = BhavcopyStore(initial_path, cache=self.cache, max_days_in_ram=8)
         self._result_cache: OrderedDict[str, Dict[str, Any]] = OrderedDict()
+        self._slice_cache: Dict[str, Any] = {}
 
     def set_path(self, new_path: str) -> Dict[str, Any]:
         resolved = new_path.strip()
@@ -48,13 +55,26 @@ class AppStateV3:
         with self._lock:
             self.store = new_store
             self._result_cache.clear()
+            self._slice_cache.clear()
         return self.get_meta()
+
+    def _get_preloaded_slice(self, store: BhavcopyStore, root_path: str, dir_sig: str):
+        key = f"{root_path}|{dir_sig}"
+        with self._lock:
+            cached = self._slice_cache.get(key)
+        if cached is not None:
+            return cached
+        loaded = load_v3_slice(store)
+        with self._lock:
+            self._slice_cache = {key: loaded}
+        return loaded
 
     def get_meta(self) -> Dict[str, Any]:
         with self._lock:
             idx = self.store.index
+            sparse = get_sparse_months(self.store)
             months = [
-                {**m, "is_sparse": m["key"] in SPARSE_MONTHS}
+                {**m, "is_sparse": m["key"] in sparse}
                 for m in (idx.months if idx else [])
             ]
             return {
@@ -64,7 +84,7 @@ class AppStateV3:
                 "date_max": idx.date_max,
                 "months": months,
                 "presets": V3_PRESETS,
-                "sparse_months": sorted(SPARSE_MONTHS),
+                "sparse_months": sorted(sparse),
                 "cache_stats": self.cache.stats(),
             }
 
@@ -86,29 +106,29 @@ class AppStateV3:
             "e2_on": bool(params.get("e2_on", True)),
             "e3_on": bool(params.get("e3_on", True)),
             "e4_on": bool(params.get("e4_on", True)),
-            "e1_lots": int(params.get("e1_lots") or 1),
-            "e2_lots": int(params.get("e2_lots") or 1),
-            "e3_lots": int(params.get("e3_lots") or 1),
-            "e4_lots": int(params.get("e4_lots") or 1),
-            "e1_dte": int(params.get("e1_dte") or 14),
-            "e1_sl": float(params.get("e1_sl") or 0.75),
-            "e1_pt": float(params.get("e1_pt") if params.get("e1_pt") is not None else 40.0),
-            "e2_dte": int(params.get("e2_dte") or 14),
-            "e2_otm": int(params.get("e2_otm") if params.get("e2_otm") is not None else 2),
-            "e2_sl": float(params.get("e2_sl") or 0.75),
-            "e2_pt": float(params.get("e2_pt") if params.get("e2_pt") is not None else 0.0),
-            "e3_dte": int(params.get("e3_dte") or 3),
-            "e3_otm": int(params.get("e3_otm") if params.get("e3_otm") is not None else 2),
-            "e3_wing": int(params.get("e3_wing") or 8),
-            "e3_mtm_sl": float(params.get("e3_mtm_sl") or 125.0),
-            "e4_dte": int(params.get("e4_dte") or 7),
-            "e4_otm": int(params.get("e4_otm") if params.get("e4_otm") is not None else 1),
-            "e4_top_k": int(params.get("e4_top_k") or 10),
-            "e4_min_vol": int(params.get("e4_min_vol") or 200),
-            "e4_sl": float(params.get("e4_sl") or 0.75),
-            "e4_pt": float(params.get("e4_pt") if params.get("e4_pt") is not None else 45.0),
-            "e4_max_trend": float(params.get("e4_max_trend") or 5.0),
-            "e4_min_ivhv": float(params.get("e4_min_ivhv") or 0.95),
+            "e1_lots": _num_param(params, "e1_lots", 1, int),
+            "e2_lots": _num_param(params, "e2_lots", 1, int),
+            "e3_lots": _num_param(params, "e3_lots", 1, int),
+            "e4_lots": _num_param(params, "e4_lots", 1, int),
+            "e1_dte": _num_param(params, "e1_dte", 14, int),
+            "e1_sl": _num_param(params, "e1_sl", 0.75, float),
+            "e1_pt": _num_param(params, "e1_pt", 40.0, float),
+            "e2_dte": _num_param(params, "e2_dte", 14, int),
+            "e2_otm": _num_param(params, "e2_otm", 2, int),
+            "e2_sl": _num_param(params, "e2_sl", 0.75, float),
+            "e2_pt": _num_param(params, "e2_pt", 0.0, float),
+            "e3_dte": _num_param(params, "e3_dte", 3, int),
+            "e3_otm": _num_param(params, "e3_otm", 2, int),
+            "e3_wing": _num_param(params, "e3_wing", 8, int),
+            "e3_mtm_sl": _num_param(params, "e3_mtm_sl", 125.0, float),
+            "e4_dte": _num_param(params, "e4_dte", 7, int),
+            "e4_otm": _num_param(params, "e4_otm", 1, int),
+            "e4_top_k": _num_param(params, "e4_top_k", 10, int),
+            "e4_min_vol": _num_param(params, "e4_min_vol", 200, int),
+            "e4_sl": _num_param(params, "e4_sl", 0.75, float),
+            "e4_pt": _num_param(params, "e4_pt", 45.0, float),
+            "e4_max_trend": _num_param(params, "e4_max_trend", 5.0, float),
+            "e4_min_ivhv": _num_param(params, "e4_min_ivhv", 0.95, float),
         }
 
         cache_params = {
@@ -135,7 +155,8 @@ class AppStateV3:
                 self._result_cache[cache_key] = disk_hit
             return {**disk_hit, "cached": True}
 
-        result = run_v3_portfolio_backtest(store, normalized)
+        preloaded = self._get_preloaded_slice(store, idx.root_path, idx.dir_sig)
+        result = run_v3_portfolio_backtest(store, normalized, preloaded_slice=preloaded)
         if "error" not in result:
             with self._lock:
                 self._result_cache[cache_key] = result
@@ -174,6 +195,7 @@ def make_handler(state: AppStateV3):
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(data)
 

@@ -65,7 +65,8 @@
       toSel.add(new Option(`${mo.label}${tag}`, mo.key));
     });
     if (m.months?.length) {
-      fromSel.value = m.months[0].key;
+      const firstFull = m.months.find((mo) => !mo.is_sparse);
+      fromSel.value = firstFull ? firstFull.key : m.months[0].key;
       toSel.value = m.months[m.months.length - 1].key;
     }
 
@@ -78,6 +79,13 @@
     }
   }
 
+  function numVal(id, fallback) {
+    const raw = $(id).value;
+    if (raw === "" || raw === null || raw === undefined) return fallback;
+    const n = Number(raw);
+    return Number.isNaN(n) ? fallback : n;
+  }
+
   function collectParams() {
     return {
       from_month: $("fromMonth").value,
@@ -88,27 +96,29 @@
       e2_on: $("e2On").checked,
       e3_on: $("e3On").checked,
       e4_on: $("e4On").checked,
-      e1_lots: Number($("e1Lots").value || 1),
-      e2_lots: Number($("e2Lots").value || 1),
-      e3_lots: Number($("e3Lots").value || 1),
-      e4_lots: Number($("e4Lots").value || 1),
-      e1_dte: Number($("e1Dte").value || 14),
-      e1_sl: Number($("e1Sl").value || 0.75),
-      e1_pt: Number($("e1Pt").value || 40),
-      e2_dte: Number($("e2Dte").value || 14),
-      e2_otm: Number($("e2Otm").value || 2),
-      e2_sl: Number($("e2Sl").value || 0.75),
-      e2_pt: Number($("e2Pt").value || 0),
-      e3_dte: Number($("e3Dte").value || 3),
-      e3_otm: Number($("e3Otm").value || 2),
-      e3_wing: Number($("e3Wing").value || 8),
-      e3_mtm_sl: Number($("e3MtmSl").value || 125),
-      e4_dte: Number($("e4Dte").value || 7),
-      e4_otm: Number($("e4Otm").value || 1),
-      e4_top_k: Number($("e4TopK").value || 10),
-      e4_min_vol: Number($("e4MinVol").value || 200),
-      e4_sl: Number($("e4Sl").value || 0.75),
-      e4_pt: Number($("e4Pt").value || 45),
+      e1_lots: numVal("e1Lots", 1),
+      e2_lots: numVal("e2Lots", 1),
+      e3_lots: numVal("e3Lots", 1),
+      e4_lots: numVal("e4Lots", 1),
+      e1_dte: numVal("e1Dte", 14),
+      e1_sl: numVal("e1Sl", 0.75),
+      e1_pt: numVal("e1Pt", 40),
+      e2_dte: numVal("e2Dte", 14),
+      e2_otm: numVal("e2Otm", 2),
+      e2_sl: numVal("e2Sl", 0.75),
+      e2_pt: numVal("e2Pt", 0),
+      e3_dte: numVal("e3Dte", 3),
+      e3_otm: numVal("e3Otm", 2),
+      e3_wing: numVal("e3Wing", 8),
+      e3_mtm_sl: numVal("e3MtmSl", 125),
+      e4_dte: numVal("e4Dte", 7),
+      e4_otm: numVal("e4Otm", 1),
+      e4_top_k: numVal("e4TopK", 10),
+      e4_min_vol: numVal("e4MinVol", 200),
+      e4_sl: numVal("e4Sl", 0.75),
+      e4_pt: numVal("e4Pt", 45),
+      e4_max_trend: numVal("e4MaxTrend", 5),
+      e4_min_ivhv: numVal("e4MinIvhv", 0.95),
     };
   }
 
@@ -469,9 +479,12 @@
   }
 
   async function runBacktest() {
+    const t0 = performance.now();
     $("loadingBanner").classList.remove("hidden");
     $("runError").classList.add("hidden");
     $("runBtn").disabled = true;
+    $("runBtn").textContent = "Running...";
+    $("runStatus").textContent = "Computing backtest...";
     try {
       const data = await api("/api/backtest", "POST", collectParams());
       lastData = data;
@@ -482,17 +495,28 @@
       renderMonthlyTable(data.monthly || []);
       populateTradeMonthFilter(data.eval_months || []);
       renderTradesTable();
+      const secs = ((performance.now() - t0) / 1000).toFixed(2);
+      const skipped = (data.skipped_sparse_months || []).length;
+      const skipTxt = skipped > 0 ? ` · ${skipped} sparse skipped` : "";
+      const cacheTxt = data.cached ? "cached" : `${secs}s`;
+      $("runStatus").textContent = `Updated (${cacheTxt}) · ${data.summary.months}m${skipTxt} · ${fmtSigned(data.summary.net_pnl)}`;
     } catch (err) {
       $("runError").textContent = err.message;
       $("runError").classList.remove("hidden");
+      $("runStatus").textContent = `Error: ${err.message}`;
     } finally {
       $("loadingBanner").classList.add("hidden");
       $("runBtn").disabled = false;
+      $("runBtn").textContent = "Run Portfolio Backtest";
     }
   }
 
   function bindEvents() {
-    $("presetSelect").onchange = (e) => applyPreset(e.target.value);
+    $("presetSelect").onchange = (e) => { applyPreset(e.target.value); runBacktest(); };
+    $("completeOnlyCheck").onchange = () => runBacktest();
+    ["e1On", "e2On", "e3On", "e4On"].forEach((id) => {
+      $(id).onchange = () => runBacktest();
+    });
     $("v3Form").onsubmit = (e) => { e.preventDefault(); runBacktest(); };
 
     $("stressSeg").querySelectorAll(".seg-item").forEach((btn) => {
@@ -504,6 +528,7 @@
           stressMode === "harsh"
             ? "Stress Test: +3% adverse SL slippage & +0.5% round-trip slippage per leg + Zerodha 2026 taxes."
             : "Exact 2026 Zerodha brokerage + 0.15% sell STT + statutory taxes.";
+        runBacktest();
       };
     });
 
