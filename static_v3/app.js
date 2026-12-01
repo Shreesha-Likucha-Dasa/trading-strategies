@@ -12,11 +12,11 @@
   const fmtLakhs = (v) => `₹${(Number(v || 0) / 1e5).toFixed(2)}L`;
 
   const SERIES_META = [
-    { key: "cum_net", label: "Combined", color: "#10b981", width: 3 },
-    { key: "cum_e1", label: "E1 BN14", color: "#38bdf8", width: 1.8 },
-    { key: "cum_e2", label: "E2 NF14", color: "#a78bfa", width: 1.8 },
-    { key: "cum_e3", label: "E3 WkNF", color: "#f59e0b", width: 1.8 },
-    { key: "cum_e4", label: "E4 Stk10", color: "#f472b6", width: 1.8 },
+    { key: "cum_net", label: "Combined", color: "#059669", width: 3 },
+    { key: "cum_e1", label: "E1 BN14", color: "#2563eb", width: 1.8 },
+    { key: "cum_e2", label: "E2 NF14", color: "#7c3aed", width: 1.8 },
+    { key: "cum_e3", label: "E3 WkNF", color: "#d97706", width: 1.8 },
+    { key: "cum_e4", label: "E4 Stk10", color: "#db2777", width: 1.8 },
   ];
 
   let meta = null;
@@ -243,19 +243,19 @@
     for (let g = 0; g <= 4; g++) {
       const val = minY + ((maxY - minY) * g) / 4;
       const y = yOf(val);
-      svg += `<line x1="${L}" y1="${y}" x2="${W - R}" y2="${y}" stroke="#243248" stroke-dasharray="3,3"/>`;
-      svg += `<text x="${L - 8}" y="${y + 4}" text-anchor="end" fill="#8ea1bd" font-size="10.5">${fmtINR(val)}</text>`;
+      svg += `<line x1="${L}" y1="${y}" x2="${W - R}" y2="${y}" stroke="#e5e7eb" stroke-dasharray="3,3"/>`;
+      svg += `<text x="${L - 8}" y="${y + 4}" text-anchor="end" fill="#6b7280" font-size="10.5">${fmtINR(val)}</text>`;
     }
     if (minY < 0 && maxY > 0) {
       const y0 = yOf(0);
-      svg += `<line x1="${L}" y1="${y0}" x2="${W - R}" y2="${y0}" stroke="#475569" stroke-width="1.2"/>`;
+      svg += `<line x1="${L}" y1="${y0}" x2="${W - R}" y2="${y0}" stroke="#9ca3af" stroke-width="1.2"/>`;
     }
 
     // Area fill under Combined curve
     if (visibleSeries.cum_net && monthly.length > 1) {
       const pts = monthly.map((m, i) => `${xOf(i).toFixed(1)},${yOf(m.cum_net).toFixed(1)}`).join(" ");
       const yBase = yOf(Math.max(minY, 0)).toFixed(1);
-      svg += `<polygon points="${xOf(0).toFixed(1)},${yBase} ${pts} ${xOf(monthly.length - 1).toFixed(1)},${yBase}" fill="rgba(16,185,129,0.10)"/>`;
+      svg += `<polygon points="${xOf(0).toFixed(1)},${yBase} ${pts} ${xOf(monthly.length - 1).toFixed(1)},${yBase}" fill="rgba(5,150,105,0.09)"/>`;
     }
 
     // Lines
@@ -271,10 +271,10 @@
     monthly.forEach((m, i) => {
       const x = xOf(i);
       if (i % step === 0 || i === monthly.length - 1) {
-        svg += `<text x="${x}" y="${H - 14}" text-anchor="middle" fill="#8ea1bd" font-size="10">${m.month.slice(2)}</text>`;
+        svg += `<text x="${x}" y="${H - 14}" text-anchor="middle" fill="#6b7280" font-size="10">${m.month.slice(2)}</text>`;
       }
       if (visibleSeries.cum_net) {
-        svg += `<circle cx="${x}" cy="${yOf(m.cum_net)}" r="3.5" fill="#10b981"/>`;
+        svg += `<circle cx="${x}" cy="${yOf(m.cum_net)}" r="3.5" fill="#059669"/>`;
       }
       const bw = pw / Math.max(1, monthly.length);
       svg += `<rect class="eq-hover" data-idx="${i}" x="${x - bw / 2}" y="${T}" width="${bw}" height="${ph}" fill="transparent"/>`;
@@ -305,10 +305,10 @@
     const W = 640, H = 290, L = 66, R = 18, T = 16, B = 42;
     const pw = W - L - R, ph = H - T - B;
     const engs = [
-      { key: "e1", label: "E1 BN14", color: "#38bdf8" },
-      { key: "e2", label: "E2 NF14", color: "#a78bfa" },
-      { key: "e3", label: "E3 WkNF", color: "#f59e0b" },
-      { key: "e4", label: "E4 Stk10", color: "#f472b6" },
+      { key: "e1", label: "E1 BN14", color: "#2563eb" },
+      { key: "e2", label: "E2 NF14", color: "#7c3aed" },
+      { key: "e3", label: "E3 WkNF", color: "#d97706" },
+      { key: "e4", label: "E4 Stk10", color: "#db2777" },
     ];
 
     let maxPos = 0, minNeg = 0;
@@ -335,10 +335,10 @@
     for (let g = 0; g <= 4; g++) {
       const val = minNeg + ((maxPos - minNeg) * g) / 4;
       const y = yOf(val);
-      svg += `<line x1="${L}" y1="${y}" x2="${W - R}" y2="${y}" stroke="#243248" stroke-dasharray="3,3"/>`;
-      svg += `<text x="${L - 8}" y="${y + 4}" text-anchor="end" fill="#8ea1bd" font-size="10.5">${fmtINR(val)}</text>`;
+      svg += `<line x1="${L}" y1="${y}" x2="${W - R}" y2="${y}" stroke="#e5e7eb" stroke-dasharray="3,3"/>`;
+      svg += `<text x="${L - 8}" y="${y + 4}" text-anchor="end" fill="#6b7280" font-size="10.5">${fmtINR(val)}</text>`;
     }
-    svg += `<line x1="${L}" y1="${y0}" x2="${W - R}" y2="${y0}" stroke="#647896" stroke-width="1.2"/>`;
+    svg += `<line x1="${L}" y1="${y0}" x2="${W - R}" y2="${y0}" stroke="#9ca3af" stroke-width="1.2"/>`;
 
     monthly.forEach((m, i) => {
       const cx = L + slotW * (i + 0.5);
@@ -350,19 +350,19 @@
         if (v > 0) {
           const yTop = yOf(posAcc + v);
           const yBot = yOf(posAcc);
-          svg += `<rect x="${bx}" y="${yTop}" width="${barW}" height="${Math.max(1, yBot - yTop)}" fill="${e.color}" opacity="0.88"/>`;
+          svg += `<rect x="${bx}" y="${yTop}" width="${barW}" height="${Math.max(1, yBot - yTop)}" fill="${e.color}" opacity="0.86"/>`;
           posAcc += v;
         } else {
           const yTop = yOf(negAcc);
           const yBot = yOf(negAcc + v);
-          svg += `<rect x="${bx}" y="${yTop}" width="${barW}" height="${Math.max(1, yBot - yTop)}" fill="${e.color}" opacity="0.88"/>`;
+          svg += `<rect x="${bx}" y="${yTop}" width="${barW}" height="${Math.max(1, yBot - yTop)}" fill="${e.color}" opacity="0.86"/>`;
           negAcc += v;
         }
       });
-      // Net outcome diamond marker
+      // Net outcome marker
       const yn = yOf(m.net);
-      svg += `<circle cx="${cx}" cy="${yn}" r="3.6" fill="#ffffff" stroke="${m.net >= 0 ? "#10b981" : "#f87171"}" stroke-width="2"/>`;
-      svg += `<text x="${cx}" y="${H - 14}" text-anchor="middle" fill="#8ea1bd" font-size="9.5">${m.month.slice(2)}</text>`;
+      svg += `<circle cx="${cx}" cy="${yn}" r="3.6" fill="#ffffff" stroke="${m.net >= 0 ? "#059669" : "#dc2626"}" stroke-width="2"/>`;
+      svg += `<text x="${cx}" y="${H - 14}" text-anchor="middle" fill="#6b7280" font-size="9.5">${m.month.slice(2)}</text>`;
       svg += `<rect class="mo-hover" data-idx="${i}" x="${L + slotW * i}" y="${T}" width="${slotW}" height="${ph}" fill="transparent"/>`;
     });
     svg += `</svg>`;
@@ -462,7 +462,7 @@
           <td class="num">${fmtINR(t.gross_pnl)}</td>
           <td class="num">${fmtINR(t.charges + t.slippage)}</td>
           <td class="num ${t.net_pnl >= 0 ? "pos" : "neg"}"><strong>${fmtSigned(t.net_pnl)}</strong></td>
-          <td>${t.reason} <span style="color:#8ea1bd">(${t.meta})</span></td>
+          <td>${t.reason} <span style="color:#6b7280">(${t.meta})</span></td>
         </tr>`
       )
       .join("");
