@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Short Straddle Backtest · NSE F&amp;O</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="page">
+    <!-- Clean Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">Δ</div>
+        <div>
+          <h1>Short Straddle Backtest</h1>
+          <p class="subtitle">Monthly Expiry Positional · Zerodha Brokerage &amp; Taxes Included</p>
+        </div>
+      </div>
+
+      <div class="source-wrap">
+        <div class="source-pill" id="sourceSummary">Loading Bhavcopy...</div>
+        <button type="button" class="btn-ghost" id="togglePathBtn">Change Folder</button>
+      </div>
+    </header>
+
+    <!-- Collapsible Bhavcopy Path Bar -->
+    <section class="path-drawer hidden" id="pathDrawer">
+      <form id="pathForm" class="path-form">
+        <label for="bhavPathInput">Bhavcopy Folder Path</label>
+        <input type="text" id="bhavPathInput" placeholder="e.g. nse_fo_bhavcopy/2026" autocomplete="off" />
+        <button type="submit" class="btn-secondary">Load Folder</button>
+        <button type="button" class="btn-ghost" id="cancelPathBtn">Cancel</button>
+      </form>
+      <div class="path-error hidden" id="pathError"></div>
+    </section>
+
+    <!-- Single Minimal Control Strip -->
+    <section class="card controls-card">
+      <form id="backtestForm" class="controls-grid">
+        <!-- Searchable NIFTY Stock / Index / Batch Selector -->
+        <div class="field field-symbol">
+          <label for="symbolInput">Stock / Scope</label>
+          <div class="combo" id="symbolCombo">
+            <input
+              type="text"
+              id="symbolInput"
+              value="NIFTY"
+              placeholder="Search NIFTY, stock, or All..."
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <span class="combo-tag" id="symbolTag">Index</span>
+            <div class="combo-menu hidden" id="symbolMenu"></div>
+          </div>
+        </div>
+
+        <div class="field" id="fromMonthField">
+          <label for="fromMonth">From Month</label>
+          <select id="fromMonth"></select>
+        </div>
+
+        <div class="field" id="toMonthField">
+          <label for="toMonth">To Month</label>
+          <select id="toMonth"></select>
+        </div>
+
+        <div class="field">
+          <label for="entryModeSelect">Entry Day</label>
+          <div class="entry-wrap">
+            <select id="entryModeSelect"></select>
+            <select id="exactDateSelect" class="hidden" aria-label="Exact entry trading date"></select>
+          </div>
+        </div>
+
+        <div class="field field-lots">
+          <label for="lotsInput">Lots <span class="label-hint" id="lotSizeHint"></span></label>
+          <div class="stepper">
+            <button type="button" class="step-btn" id="lotsMinus" aria-label="Decrease lots">−</button>
+            <input type="number" id="lotsInput" value="1" min="1" max="500" />
+            <button type="button" class="step-btn" id="lotsPlus" aria-label="Increase lots">+</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="slMultSelect">Stop Loss (SL)</label>
+          <select id="slMultSelect"></select>
+        </div>
+
+        <div class="field field-cta">
+          <button type="submit" class="btn-primary" id="runBtn">Run</button>
+        </div>
+      </form>
+
+      <!-- Quiet Sub-Bar -->
+      <div class="subbar">
+        <div class="pill-group">
+          <span class="pill-label">Scope</span>
+          <div class="segmented" id="scopeSegment">
+            <button type="button" class="seg-btn active" data-value="single">Single</button>
+            <button type="button" class="seg-btn" data-value="nifty50">All NIFTY 50</button>
+            <button type="button" class="seg-btn" data-value="all_stocks">All F&amp;O</button>
+          </div>
+        </div>
+
+        <div class="pill-group">
+          <span class="pill-label">SL Rule</span>
+          <div class="segmented" id="slModeSegment">
+            <button type="button" class="seg-btn active" data-value="per_leg">X + k·Y &amp; Y + k·Y</button>
+            <button type="button" class="seg-btn" data-value="x_leg_only">X + k·Y Only</button>
+            <button type="button" class="seg-btn" data-value="combined">Combined k·Y</button>
+          </div>
+        </div>
+
+        <div class="formula-note">
+          Hold till Monthly Expiry or SL · X = max(CE, PE), Y = min(CE, PE)
+        </div>
+      </div>
+    </section>
+
+    <!-- Error Banner -->
+    <div class="alert hidden" id="errorBanner"></div>
+
+    <!-- Results Area -->
+    <main id="resultsArea" class="results hidden">
+      <!-- 4 Uncluttered KPI Cards -->
+      <section class="kpi-grid">
+        <div class="card kpi">
+          <div class="kpi-label" id="kpiNetLabel">Net P&amp;L (After Zerodha)</div>
+          <div class="kpi-value" id="kpiNetPnl">—</div>
+          <div class="kpi-sub" id="kpiGrossSub">—</div>
+        </div>
+
+        <div class="card kpi">
+          <div class="kpi-label" id="kpiWinLabel">Win Rate &amp; Trades</div>
+          <div class="kpi-value" id="kpiWinRate">—</div>
+          <div class="kpi-sub" id="kpiTradesSub">—</div>
+        </div>
+
+        <div class="card kpi">
+          <div class="kpi-label">Cost of Strategy</div>
+          <div class="kpi-value" id="kpiCharges">—</div>
+          <div class="kpi-sub" id="kpiMarginSub">—</div>
+        </div>
+
+        <div class="card kpi">
+          <div class="kpi-label" id="kpiDdLabel">Max Drawdown</div>
+          <div class="kpi-value" id="kpiDrawdown">—</div>
+          <div class="kpi-sub" id="kpiAvgSub">—</div>
+        </div>
+      </section>
+
+      <!-- Chart + Zerodha Cost Breakdown -->
+      <section class="mid-grid">
+        <div class="card chart-card">
+          <div class="card-head">
+            <h2 id="chartTitle">Cumulative Net P&amp;L</h2>
+            <span class="card-meta" id="chartMeta"></span>
+          </div>
+          <div class="chart-wrap" id="equityChartWrap"></div>
+        </div>
+
+        <div class="card cost-card">
+          <div class="card-head">
+            <h2>Zerodha Cost Breakdown</h2>
+            <span class="card-meta">NSE F&amp;O</span>
+          </div>
+          <dl class="cost-list" id="costBreakdownList"></dl>
+          <div class="margin-box" id="marginBox"></div>
+        </div>
+      </section>
+
+      <!-- Single Stock Trade Log -->
+      <section class="card table-card" id="singleTableCard">
+        <div class="card-head">
+          <h2>Trade Log</h2>
+          <span class="card-meta" id="tableMeta">Click any row for leg details</span>
+        </div>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Monthly Expiry</th>
+                <th class="num">ATM</th>
+                <th class="num">CE / PE Entry</th>
+                <th class="num">SL Trigger</th>
+                <th class="num">Exit (CE / PE)</th>
+                <th class="num">Gross</th>
+                <th class="num">Zerodha</th>
+                <th class="num">Net P&amp;L</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="tradeTableBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- All-Stocks Batch Leaderboard -->
+      <section class="card table-card hidden" id="batchTableCard">
+        <div class="card-head">
+          <div>
+            <h2>All Stocks Results</h2>
+            <span class="card-meta" id="batchMeta">Click any stock row to view trades</span>
+          </div>
+          <input
+            type="text"
+            id="batchSearchInput"
+            class="batch-search"
+            placeholder="Filter stock..."
+            autocomplete="off"
+          />
+        </div>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th class="sortable" data-sort="symbol">Stock</th>
+                <th>Group</th>
+                <th class="num">Lot</th>
+                <th class="num sortable" data-sort="total_trades">Trades</th>
+                <th class="num sortable" data-sort="wins">Wins</th>
+                <th class="num sortable" data-sort="sl_hits">SL Hits</th>
+                <th class="num sortable" data-sort="gross_pnl">Gross</th>
+                <th class="num sortable" data-sort="total_charges">Zerodha</th>
+                <th class="num sortable" data-sort="net_pnl">Net P&amp;L</th>
+                <th class="num sortable" data-sort="roi_pct">ROI %</th>
+              </tr>
+            </thead>
+            <tbody id="batchTableBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

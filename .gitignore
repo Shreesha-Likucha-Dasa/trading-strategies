@@ -1,0 +1,17 @@
+# Dynamically generated caches and bytecode
+.cache/
+__pycache__/
+*.py[cod]
+*$py.class
+*.sqlite
+*.sqlite3
+*.db
+
+# Downloaded market data archives (fetched via nsebavdownload.py)
+nse_fo_bhavcopy/
+
+# Environments & OS files
+.venv/
+venv/
+env/
+.DS_Store
