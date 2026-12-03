@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 import ctypes
+from datetime import datetime
 import gc
 import os
 import pickle
@@ -20,15 +21,18 @@ import threading
 import zlib
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
+from backtester import pick_monthly_expiry
 from backtester_v3 import (
     STRATEGY_PRESETS as V3_PRESETS,
     V3_SL_MULTIPLIERS,
     _SlimDay,
     _month_sig,
+    _select_atm_v2,
     _summarize_single,
     run_v3_backtest,
 )
 from bhavcopy_loader import BhavcopyStore, derive_legacy_lot_sizes_from_file
+from iv_metrics import implied_volatility
 
 
 V3_1_SL_MULTIPLIERS = V3_SL_MULTIPLIERS
@@ -81,6 +85,42 @@ def _trim_heap() -> None:
         pass
 
 
+def _atm_iv_from_slim_day(sd: Optional[_SlimDay], trade_date: str) -> Optional[float]:
+    """Compute average ATM CE/PE implied volatility (%) directly from a slim day record."""
+    if not sd or sd.underlying_close <= 0 or not sd.options_by_expiry:
+        return None
+    exp = pick_monthly_expiry(trade_date, list(sd.options_by_expiry.keys()))
+    if not exp:
+        return None
+    try:
+        d_cur = datetime.strptime(trade_date, "%Y-%m-%d").date()
+        d_exp = datetime.strptime(exp, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+    cal_days = (d_exp - d_cur).days
+    if cal_days < 2:
+        later = [e for e in sd.options_by_expiry.keys() if e > exp]
+        if later:
+            exp = pick_monthly_expiry(later[0], later) or exp
+            try:
+                d_exp = datetime.strptime(exp, "%Y-%m-%d").date()
+            except ValueError:
+                return None
+            cal_days = max(1, (d_exp - d_cur).days)
+    t_years = max(1, cal_days) / 365.0
+    opts = sd.options_by_expiry.get(exp, {})
+    pick = _select_atm_v2(opts, sd.underlying_close)
+    if not pick:
+        return None
+    atm, ce_t, pe_t = pick
+    ce_c = ce_t[3] if type(ce_t) is tuple else ce_t.close
+    pe_c = pe_t[3] if type(pe_t) is tuple else pe_t.close
+    iv1 = implied_volatility(ce_c, sd.underlying_close, atm, t_years, "CE")
+    iv2 = implied_volatility(pe_c, sd.underlying_close, atm, t_years, "PE")
+    vals = [v for v in (iv1, iv2) if v is not None]
+    return round(sum(vals) / len(vals), 2) if vals else None
+
+
 class _LeanV31MonthCache:
     """Disk-backed slim month loader that never pins multi-hundred-MB full months in RAM."""
 
@@ -116,6 +156,15 @@ class _LeanV31MonthCache:
             self._conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS cached_v31_sub_months (
+                    cache_key TEXT PRIMARY KEY,
+                    month_sig TEXT NOT NULL,
+                    payload BLOB NOT NULL
+                )
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS cached_v31_iv_snaps (
                     cache_key TEXT PRIMARY KEY,
                     month_sig TEXT NOT NULL,
                     payload BLOB NOT NULL
@@ -292,6 +341,63 @@ class _LeanV31MonthCache:
             return self._wrap_month_inplace(sub_raw, filter_syms=None)
 
         return self._wrap_month_inplace(raw_month, filter_syms=None)
+
+    def get_month_iv_snaps(
+        self,
+        store: BhavcopyStore,
+        ym: str,
+        m_dates: List[str],
+        month_getter: "_BoundedMonthGetter",
+    ) -> Dict[str, Dict[str, Optional[float]]]:
+        """Return lightweight {sample_date: {sym: atm_iv}} for 2 dates/month, cached on disk."""
+        if not m_dates:
+            return {}
+        root_path = store.index.root_path if store.index else ""
+        sig = _month_sig(store, m_dates)
+        fk = month_getter._filter_key
+        iv_key = f"v31iv|{root_path}|{fk}|{ym}"
+        blob = None
+        with self._lock:
+            conn = self._get_conn()
+            row = conn.execute(
+                "SELECT month_sig, payload FROM cached_v31_iv_snaps WHERE cache_key = ?",
+                (iv_key,),
+            ).fetchone()
+            if row and row[0] == sig:
+                blob = row[1]
+        if blob is not None:
+            try:
+                return pickle.loads(zlib.decompress(blob))
+            except Exception:
+                pass
+
+        sample_dates = [m_dates[0]]
+        if len(m_dates) > 2:
+            mid = m_dates[len(m_dates) // 2]
+            if mid != m_dates[0]:
+                sample_dates.append(mid)
+
+        mmap = month_getter.ensure_month(ym)
+        snaps: Dict[str, Dict[str, Optional[float]]] = {}
+        for dt in sample_dates:
+            day_syms = mmap.get(dt, {})
+            snaps[dt] = {sym: _atm_iv_from_slim_day(sd, dt) for sym, sd in day_syms.items()}
+
+        comp = zlib.compress(pickle.dumps(snaps, protocol=pickle.HIGHEST_PROTOCOL), level=1)
+        with self._lock:
+            conn = self._get_conn()
+            conn.execute(
+                """
+                INSERT INTO cached_v31_iv_snaps (cache_key, month_sig, payload)
+                VALUES (?, ?, ?)
+                ON CONFLICT(cache_key) DO UPDATE SET
+                    month_sig = excluded.month_sig,
+                    payload = excluded.payload
+                """,
+                (iv_key, sig, comp),
+            )
+            conn.commit()
+        return snaps
 
 
 def _get_lean_v31_cache(store: BhavcopyStore) -> _LeanV31MonthCache:
@@ -663,6 +769,70 @@ def _cycle_peak_concurrent_margin(trades_in_cycle: List[Dict[str, Any]]) -> Tupl
     return round(peak, 2), round(margin_sum, 2)
 
 
+def _compute_sym_ivp_for_date(
+    sym: str,
+    entry_date: str,
+    entry_iv: Optional[float],
+    all_months: List[str],
+    ym_idx_map: Dict[str, int],
+    iv_snaps_ram: Dict[str, Dict[str, Dict[str, Optional[float]]]],
+) -> Optional[float]:
+    if entry_iv is None:
+        return None
+    cur_idx = ym_idx_map.get(entry_date[:7])
+    if cur_idx is None:
+        return None
+    hist: List[float] = []
+    start_i = max(0, cur_idx - 12)
+    for mi in range(start_i, cur_idx + 1):
+        pym = all_months[mi]
+        day_snaps = iv_snaps_ram.get(pym) or {}
+        for dt, sym_map in day_snaps.items():
+            if dt < entry_date:
+                v = sym_map.get(sym)
+                if v is not None:
+                    hist.append(v)
+    if len(hist) < 4:
+        return None
+    below = sum(1 for v in hist if v <= entry_iv)
+    return round(below / len(hist) * 100.0, 1)
+
+
+def _ensure_trailing_iv_snaps(
+    store: BhavcopyStore,
+    needed_start_ym: str,
+    all_months: List[str],
+    ym_idx_map: Dict[str, int],
+    dates_by_month: Dict[str, List[str]],
+    month_getter: _BoundedMonthGetter,
+    lean_cache: _LeanV31MonthCache,
+    iv_snaps_ram: Dict[str, Dict[str, Dict[str, Optional[float]]]],
+) -> None:
+    s_idx = ym_idx_map.get(needed_start_ym, 0)
+    for mi in range(max(0, s_idx - 12), s_idx):
+        pym = all_months[mi]
+        if pym not in iv_snaps_ram:
+            iv_snaps_ram[pym] = lean_cache.get_month_iv_snaps(
+                store, pym, dates_by_month.get(pym, []), month_getter
+            )
+
+
+def _attach_entry_iv_for_trades(
+    sym: str,
+    trades: List[Dict[str, Any]],
+    month_getter: _BoundedMonthGetter,
+    entry_iv_cache: Dict[Tuple[str, str], Optional[float]],
+) -> None:
+    for t in trades:
+        if "iv" in t and t["iv"] is not None:
+            continue
+        ed = str(t.get("entry_date") or "")
+        key = (sym, ed)
+        if key not in entry_iv_cache:
+            entry_iv_cache[key] = _atm_iv_from_slim_day(month_getter(ed, sym), ed)
+        t["iv"] = entry_iv_cache[key]
+
+
 def _combine_symbol_trades(
     symbol: str,
     legs: List[Dict[str, Any]],
@@ -735,6 +905,8 @@ def _combine_symbol_trades(
                 "pe_exit": primary["pe_exit"],
                 "x_leg": primary["x_leg"],
                 "x_sl": primary["x_sl"],
+                "iv": primary.get("iv"),
+                "ivp": primary.get("ivp"),
                 "sl_hit": lg_sl,
                 "exit_reason": " / ".join(str(x["exit_reason"]) for x in tgroup),
                 "gross_pnl": lg_gross,
@@ -755,6 +927,7 @@ def _combine_symbol_trades(
         reasons = [c["exit_reason"] for c in leg_cells if c is not None]
         status_label = f"{active_count}/{len(legs)} Legs" if len(legs) > 2 else " + ".join(reasons)
 
+        cycle_iv_cell = next((c for c in leg_cells if c is not None and c.get("iv") is not None), None)
         combined_trades.append({
             "month": ym,
             "expiry": exp,
@@ -763,6 +936,8 @@ def _combine_symbol_trades(
             "lot_size": cycle_lot_size,
             "qty": cycle_lot_size * base_lots if cycle_lot_size else 0,
             "lots": base_lots,
+            "iv": cycle_iv_cell["iv"] if cycle_iv_cell else None,
+            "ivp": cycle_iv_cell.get("ivp") if cycle_iv_cell else None,
             "gross_pnl": round(gross, 2),
             "charges": charges_clean,
             "net_pnl": round(net, 2),
@@ -848,6 +1023,8 @@ def _combine_symbol_trades(
         })
 
     lot_size = int(combined_trades[-1].get("lot_size") or 0)
+    c_ivs = [t["iv"] for t in combined_trades if t.get("iv") is not None]
+    c_ivps = [t["ivp"] for t in combined_trades if t.get("ivp") is not None]
     return {
         "is_batch": False,
         "is_combo": True,
@@ -859,6 +1036,9 @@ def _combine_symbol_trades(
             "lot_size": lot_size,
             "qty": lot_size * base_lots,
             "leg_count": len(legs),
+            "avg_iv": round(sum(c_ivs) / len(c_ivs), 1) if c_ivs else None,
+            "avg_ivp": round(sum(c_ivps) / len(c_ivps), 1) if c_ivps else None,
+            "latest_ivp": combined_trades[-1].get("ivp"),
             "total_trades": n,
             "wins": wins,
             "losses": n - wins,
@@ -908,10 +1088,14 @@ def run_v3_1_backtest(
         lean_cache, store, dates_by_month, filter_syms={symbol}, max_months=84, filter_key=f"single:{symbol}"
     )
     shared_iv_cache: Dict[Tuple[str, str], Optional[float]] = {}
+    all_months = sorted(dates_by_month.keys())
+    ym_idx_map = {m: i for i, m in enumerate(all_months)}
+    iv_snaps_ram: Dict[str, Dict[str, Dict[str, Optional[float]]]] = {}
+    entry_iv_cache: Dict[Tuple[str, str], Optional[float]] = {}
 
     try:
         if len(norm_legs) == 1:
-            kw = _leg_run_kwargs(norm_legs[0], base_lots, include_iv_metrics)
+            kw = _leg_run_kwargs(norm_legs[0], base_lots, False)
             res = run_v3_backtest(
                 store, symbol, from_month, to_month,
                 iv_cache=shared_iv_cache,
@@ -922,6 +1106,16 @@ def run_v3_1_backtest(
                 _day_getter=month_getter,
                 **kw,
             )
+            trades_single = res.get("trades") or []
+            if trades_single:
+                _attach_entry_iv_for_trades(symbol, trades_single, month_getter, entry_iv_cache)
+                first_ym = str(trades_single[0].get("entry_date") or "")[:7]
+                _ensure_trailing_iv_snaps(store, first_ym, all_months, ym_idx_map, dates_by_month, month_getter, lean_cache, iv_snaps_ram)
+                for t in trades_single:
+                    ym = str(t.get("entry_date") or "")[:7]
+                    if ym and ym not in iv_snaps_ram:
+                        iv_snaps_ram[ym] = lean_cache.get_month_iv_snaps(store, ym, dates_by_month.get(ym, []), month_getter)
+                    t["ivp"] = _compute_sym_ivp_for_date(symbol, str(t.get("entry_date") or ""), t.get("iv"), all_months, ym_idx_map, iv_snaps_ram)
             return enrich_single_or_batch_result(res)
 
         leg_trades_list: List[List[Dict[str, Any]]] = []
@@ -929,7 +1123,7 @@ def run_v3_1_backtest(
         for leg_idx, leg in enumerate(norm_legs):
             if progress_callback is not None:
                 progress_callback(leg_idx, n_legs, f"{symbol} · Running {leg['name']}...")
-            kw = _leg_run_kwargs(leg, base_lots, include_iv_metrics)
+            kw = _leg_run_kwargs(leg, base_lots, False)
             res = run_v3_backtest(
                 store, symbol, from_month, to_month,
                 iv_cache=shared_iv_cache,
@@ -939,7 +1133,19 @@ def run_v3_1_backtest(
                 _day_getter=month_getter,
                 **kw,
             )
-            leg_trades_list.append(list(res.get("trades") or []))
+            tlist = list(res.get("trades") or [])
+            _attach_entry_iv_for_trades(symbol, tlist, month_getter, entry_iv_cache)
+            leg_trades_list.append(tlist)
+
+        all_entry_yms = sorted({str(t.get("entry_date") or "")[:7] for tl in leg_trades_list for t in tl if t.get("entry_date")})
+        if all_entry_yms:
+            _ensure_trailing_iv_snaps(store, all_entry_yms[0], all_months, ym_idx_map, dates_by_month, month_getter, lean_cache, iv_snaps_ram)
+            for ym in all_entry_yms:
+                if ym not in iv_snaps_ram:
+                    iv_snaps_ram[ym] = lean_cache.get_month_iv_snaps(store, ym, dates_by_month.get(ym, []), month_getter)
+            for tlist in leg_trades_list:
+                for t in tlist:
+                    t["ivp"] = _compute_sym_ivp_for_date(symbol, str(t.get("entry_date") or ""), t.get("iv"), all_months, ym_idx_map, iv_snaps_ram)
 
         if progress_callback is not None:
             progress_callback(n_legs, n_legs, f"{symbol} · Combining {n_legs} legs...")
@@ -968,7 +1174,7 @@ def _run_single_leg_batch_lean(
     progress_callback: Optional[Callable[[int, int, str], None]],
 ) -> Dict[str, Any]:
     """Memory-bounded single-leg batch runner preserving full V3 batch output + Profit/Loss stats."""
-    kw = _leg_run_kwargs(leg, base_lots, include_iv_metrics)
+    kw = _leg_run_kwargs(leg, base_lots, False)
     if leg["entry_timing"] == "exact_date" and leg.get("entry_date"):
         month_slices = [(from_month, to_month)]
     else:
@@ -977,6 +1183,11 @@ def _run_single_leg_batch_lean(
     trades_by_sym: Dict[str, List[Dict[str, Any]]] = {str(s["symbol"]): [] for s in targets}
     group_by_sym = {str(s["symbol"]): s["group"] for s in targets}
     shared_iv_cache: Dict[Tuple[str, str], Optional[float]] = {}
+    lean_cache = month_getter._lean_cache
+    all_months = sorted(dates_by_month.keys())
+    ym_idx_map = {m: i for i, m in enumerate(all_months)}
+    iv_snaps_ram: Dict[str, Dict[str, Dict[str, Optional[float]]]] = {}
+    entry_iv_cache: Dict[Tuple[str, str], Optional[float]] = {}
     n_slices = max(1, len(month_slices))
     n_targets = max(1, len(targets))
     total_units = max(1, n_slices * n_targets)
@@ -987,6 +1198,7 @@ def _run_single_leg_batch_lean(
                 progress_callback(m_idx * n_targets, total_units, f"Loading {fm} ({m_idx + 1}/{n_slices})...")
             if fm == tm and dates_by_month.get(fm):
                 month_getter.ensure_month(fm)
+                iv_snaps_ram[fm] = lean_cache.get_month_iv_snaps(store, fm, dates_by_month[fm], month_getter)
             for s_idx, sym_info in enumerate(targets):
                 sym = str(sym_info["symbol"])
                 res = run_v3_backtest(
@@ -998,14 +1210,25 @@ def _run_single_leg_batch_lean(
                     _day_getter=month_getter,
                     **kw,
                 )
-                if res.get("trades"):
-                    trades_by_sym[sym].extend(res["trades"])
+                new_trades = res.get("trades") or []
+                if new_trades:
+                    _attach_entry_iv_for_trades(sym, new_trades, month_getter, entry_iv_cache)
+                    trades_by_sym[sym].extend(new_trades)
                 if progress_callback is not None and (s_idx % 5 == 0 or s_idx == n_targets - 1):
                     progress_callback(
                         m_idx * n_targets + s_idx + 1, total_units, f"{fm} ({m_idx + 1}/{n_slices}) · {sym}"
                     )
             if filter_syms is None:
                 _trim_heap()
+
+        if selected_months:
+            _ensure_trailing_iv_snaps(store, selected_months[0], all_months, ym_idx_map, dates_by_month, month_getter, lean_cache, iv_snaps_ram)
+        for sym, tlist in trades_by_sym.items():
+            for t in tlist:
+                ym_e = str(t.get("entry_date") or "")[:7]
+                if ym_e and ym_e not in iv_snaps_ram:
+                    iv_snaps_ram[ym_e] = lean_cache.get_month_iv_snaps(store, ym_e, dates_by_month.get(ym_e, []), month_getter)
+                t["ivp"] = _compute_sym_ivp_for_date(sym, str(t.get("entry_date") or ""), t.get("iv"), all_months, ym_idx_map, iv_snaps_ram)
     finally:
         month_getter.clear()
 
@@ -1038,6 +1261,9 @@ def _run_single_leg_batch_lean(
             "group": group_by_sym[sym],
             "lot_size": sm["lot_size"],
             "qty": sm["qty"],
+            "avg_iv": sm.get("avg_iv"),
+            "avg_ivp": sm.get("avg_ivp"),
+            "latest_ivp": sm.get("latest_ivp"),
             "total_trades": sm["total_trades"],
             "wins": sm["wins"],
             "losses": sm["losses"],
@@ -1185,6 +1411,10 @@ def run_v3_1_batch_backtest(
         str(s["symbol"]): [[] for _ in norm_legs] for s in targets
     }
     group_by_sym = {str(s["symbol"]): s["group"] for s in targets}
+    all_months = sorted(dates_by_month.keys())
+    ym_idx_map = {m: i for i, m in enumerate(all_months)}
+    iv_snaps_ram: Dict[str, Dict[str, Dict[str, Optional[float]]]] = {}
+    entry_iv_cache: Dict[Tuple[str, str], Optional[float]] = {}
 
     n_months = max(1, len(selected_months))
     n_targets = max(1, len(targets))
@@ -1196,10 +1426,11 @@ def run_v3_1_batch_backtest(
         for ym in selected_months:
             if dates_by_month.get(ym):
                 month_getter.ensure_month(ym)
+                iv_snaps_ram[ym] = lean_cache.get_month_iv_snaps(store, ym, dates_by_month[ym], month_getter)
             for s_idx, sym_info in enumerate(targets):
                 sym = str(sym_info["symbol"])
                 for leg_idx, leg in enumerate(norm_legs):
-                    kw = _leg_run_kwargs(leg, base_lots, include_iv_metrics)
+                    kw = _leg_run_kwargs(leg, base_lots, False)
                     fm, tm = (from_month, to_month) if leg["entry_timing"] == "exact_date" else (ym, ym)
                     if leg["entry_timing"] == "exact_date" and ym != selected_months[0]:
                         done_units += 1
@@ -1213,13 +1444,25 @@ def run_v3_1_batch_backtest(
                         _day_getter=month_getter,
                         **kw,
                     )
-                    if res.get("trades"):
-                        trades_by_sym_leg[sym][leg_idx].extend(res["trades"])
+                    new_trades = res.get("trades") or []
+                    if new_trades:
+                        _attach_entry_iv_for_trades(sym, new_trades, month_getter, entry_iv_cache)
+                        trades_by_sym_leg[sym][leg_idx].extend(new_trades)
                     done_units += 1
                 if progress_callback is not None and (s_idx % 4 == 0 or s_idx == n_targets - 1):
                     progress_callback(done_units, total_units, f"{ym} · {sym} ({n_legs} legs)")
             if filter_syms is None:
                 _trim_heap()
+
+        if selected_months:
+            _ensure_trailing_iv_snaps(store, selected_months[0], all_months, ym_idx_map, dates_by_month, month_getter, lean_cache, iv_snaps_ram)
+        for sym, leg_lists in trades_by_sym_leg.items():
+            for tlist in leg_lists:
+                for t in tlist:
+                    ym_e = str(t.get("entry_date") or "")[:7]
+                    if ym_e and ym_e not in iv_snaps_ram:
+                        iv_snaps_ram[ym_e] = lean_cache.get_month_iv_snaps(store, ym_e, dates_by_month.get(ym_e, []), month_getter)
+                    t["ivp"] = _compute_sym_ivp_for_date(sym, str(t.get("entry_date") or ""), t.get("iv"), all_months, ym_idx_map, iv_snaps_ram)
     finally:
         month_getter.clear()
 
@@ -1272,6 +1515,9 @@ def run_v3_1_batch_backtest(
             "group": group_by_sym[sym],
             "lot_size": sm["lot_size"],
             "qty": sm["qty"],
+            "avg_iv": sm.get("avg_iv"),
+            "avg_ivp": sm.get("avg_ivp"),
+            "latest_ivp": sm.get("latest_ivp"),
             "total_trades": sm["total_trades"],
             "wins": sm["wins"],
             "losses": sm["losses"],

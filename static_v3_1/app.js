@@ -953,13 +953,34 @@ function renderEquityChart(curve, legSummaries = []) {
   });
 }
 
+function formatIvCell(iv, ivp, extraTitle = "") {
+  const ivTxt = iv != null ? `${Number(iv).toFixed(1)}%` : "—";
+  let ivpHtml = "";
+  if (ivp != null) {
+    const p = Math.round(Number(ivp));
+    const cls = p <= 40 ? "low" : (p >= 60 ? "high" : "mid");
+    ivpHtml = `<span class="ivp-badge ${cls}">P${p}</span>`;
+  }
+  const title = extraTitle || `Entry ATM IV: ${ivTxt}${ivp != null ? ` | 1Y IV Percentile: ${Math.round(Number(ivp))}% (<=40 cheap for Long, >=60 rich for Short)` : ""}`;
+  return `<span class="iv-cell" title="${escapeHtml(title)}">${ivTxt}${ivpHtml}</span>`;
+}
+
+function formatIvpOnly(ivp, latestIvp = null) {
+  if (ivp == null) return "—";
+  const p = Math.round(Number(ivp));
+  const cls = p <= 40 ? "low" : (p >= 60 ? "high" : "mid");
+  const tip = `Avg 1Y IV Percentile: ${p}%${latestIvp != null ? ` | Latest Entry IVP: ${Math.round(Number(latestIvp))}%` : ""} (<=40 cheap for Long, >=60 rich for Short)`;
+  return `<span class="ivp-badge ${cls}" title="${escapeHtml(tip)}">${p}%</span>`;
+}
+
 function renderTradeTable(trades, s) {
   el("tradeTableHead").innerHTML = `
     <tr>
       <th>Date</th>
       <th>Expiry</th>
       <th class="num">ATM</th>
-      ${state.showIvDetails ? `<th class="num">IV / IVP</th><th class="num">Trend 10D</th>` : ""}
+      <th class="num" title="Entry ATM IV % and 1-Year IV Percentile (<=40 green cheap, >=60 amber rich)">IV / IVP</th>
+      ${state.showIvDetails ? `<th class="num">Trend 10D</th>` : ""}
       <th class="num">CE / PE Entry</th>
       <th class="num">SL Trigger</th>
       <th class="num">Exit (CE / PE)</th>
@@ -971,7 +992,7 @@ function renderTradeTable(trades, s) {
   `;
 
   const tbody = el("tradeTableBody");
-  const colSpanSingle = state.showIvDetails ? 12 : 10;
+  const colSpanSingle = state.showIvDetails ? 12 : 11;
   tbody.innerHTML = trades.map((t, idx) => {
     const dateStr = t.entry_date === t.exit_date ? t.entry_date : `${t.entry_date} → ${t.exit_date}`;
     const netCls = t.net_pnl >= 0 ? "pos" : "neg";
@@ -980,19 +1001,15 @@ function renderTradeTable(trades, s) {
     const strikeLabel = t.ce_strike === t.pe_strike ? `${t.atm_strike}` : `${t.pe_strike}/${t.ce_strike}`;
     const wingNote = t.wing_ce_strike ? `<span><strong>Wings:</strong> PE ${t.wing_pe_strike} / CE ${t.wing_ce_strike}</span>` : "";
     const ivText = t.iv != null ? `${t.iv}%` : "—";
-    const ivpText = t.ivp != null ? `P${Math.round(t.ivp)}` : "—";
     const trendVal = t.trend_10d != null ? `${t.trend_10d >= 0 ? "+" : ""}${t.trend_10d}%` : "—";
     const trendCls = t.trend_10d == null ? "" : (t.trend_10d >= 0 ? "pos" : "neg");
     const slArrow = t.side === "long" ? "↓" : "↑";
     const slFormula = t.side === "long" ? "X − k·Y" : "X + k·Y";
     const capLabel = t.side === "long" ? "Debit Paid" : "Est. Margin";
 
-    const ivCells = state.showIvDetails
-      ? `<td class="num">${ivText} / <strong>${ivpText}</strong></td><td class="num ${trendCls}">${trendVal}</td>`
-      : "";
-    const ivDetail = state.showIvDetails
-      ? `<span><strong>Vol &amp; Trend:</strong> IV ${ivText} | IVP ${t.ivp != null ? t.ivp + "%" : "—"} | HV20 ${t.hv20 != null ? t.hv20 + "%" : "—"} | IV/HV ${t.iv_hv != null ? t.iv_hv : "—"} | 10D ${trendVal}</span>`
-      : "";
+    const ivCells = `<td class="num">${formatIvCell(t.iv, t.ivp)}</td>` +
+      (state.showIvDetails ? `<td class="num ${trendCls}">${trendVal}</td>` : "");
+    const ivDetail = `<span><strong>Vol:</strong> IV ${ivText} | IVP ${t.ivp != null ? Math.round(t.ivp) + "%" : "—"}${state.showIvDetails ? ` | HV20 ${t.hv20 != null ? t.hv20 + "%" : "—"} | IV/HV ${t.iv_hv != null ? t.iv_hv : "—"} | 10D ${trendVal}` : ""}</span>`;
 
     return `
       <tr class="trade-row" data-idx="${idx}">
@@ -1056,6 +1073,7 @@ function renderComboTradeTable(trades, s) {
     <tr>
       <th>Month / Span</th>
       <th>Expiry</th>
+      <th class="num" title="Entry ATM IV % and 1-Year IV Percentile (<=40 green cheap, >=60 amber rich)">IV / IVP</th>
       ${legSums.map((ls, i) => `<th class="num"><span class="leg-dot" style="display:inline-block;margin-right:4px;background:${LEG_COLORS[i % LEG_COLORS.length]};"></span>L${i + 1} (${ls.side === "long" ? "L" : "S"})</th>`).join("")}
       <th class="num">Gross</th>
       <th class="num">Zerodha</th>
@@ -1065,7 +1083,7 @@ function renderComboTradeTable(trades, s) {
     </tr>
   `;
 
-  const colSpanCombo = 7 + legSums.length;
+  const colSpanCombo = 8 + legSums.length;
   const tbody = el("tradeTableBody");
   tbody.innerHTML = trades.map((t, idx) => {
     const netCls = t.net_pnl >= 0 ? "pos" : "neg";
@@ -1082,6 +1100,7 @@ function renderComboTradeTable(trades, s) {
         return `<div class="combo-leg-detail"><div class="combo-leg-detail-head"><span>Leg ${li + 1}</span><span>No trade in cycle</span></div></div>`;
       }
       const cCls = cell.net_pnl >= 0 ? "pos" : "neg";
+      const ivNote = cell.iv != null ? ` · IV ${cell.iv}%${cell.ivp != null ? ` (P${Math.round(cell.ivp)})` : ""}` : "";
       const recBadge = cell.rec_rounds_used
         ? `<div>Long ${formatINR(cell.long_net_pnl, true)} + Phoenix ${formatINR(cell.rec_net_pnl, true)} (${cell.rec_rounds_used}R)</div>`
         : "";
@@ -1091,7 +1110,7 @@ function renderComboTradeTable(trades, s) {
             <span><span class="leg-dot" style="display:inline-block;margin-right:5px;background:${LEG_COLORS[li % LEG_COLORS.length]};"></span>${escapeHtml(cell.name)}</span>
             <span class="${cCls}">${formatINR(cell.net_pnl, true)}</span>
           </div>
-          <div>${cell.entry_date} → ${cell.exit_date} · Strike ${cell.pe_strike}/${cell.ce_strike} (${cell.lots} lot / ${cell.qty} qty)</div>
+          <div>${cell.entry_date} → ${cell.exit_date} · Strike ${cell.pe_strike}/${cell.ce_strike} (${cell.lots} lot / ${cell.qty} qty)${ivNote}</div>
           <div>Entry CE/PE: ${cell.ce_entry.toFixed(1)} / ${cell.pe_entry.toFixed(1)} → Exit: ${cell.ce_exit.toFixed(1)} / ${cell.pe_exit.toFixed(1)}</div>
           <div>Gross ${formatINR(cell.gross_pnl, true)} · Charges ${formatINR(cell.charges_total)} · Margin ${formatINRCompact(cell.est_margin)} · ${escapeHtml(cell.exit_reason)}</div>
           ${recBadge}
@@ -1103,6 +1122,7 @@ function renderComboTradeTable(trades, s) {
       <tr class="trade-row" data-idx="${idx}">
         <td><strong>${t.month}</strong> <span style="color:var(--text-muted);font-size:11.5px;">(${t.entry_date.slice(5)}→${t.exit_date.slice(5)})</span></td>
         <td>${t.expiry}</td>
+        <td class="num">${formatIvCell(t.iv, t.ivp)}</td>
         ${legCellsHtml}
         <td class="num ${grossCls}">${formatINR(t.gross_pnl, true)}</td>
         <td class="num">${formatINR(t.charges.total)}</td>
@@ -1133,6 +1153,7 @@ function renderComboTradeTable(trades, s) {
           <span class="pos">Profit: ${formatINR(s.total_profit || 0, true)}</span> · <span class="neg">Loss: ${formatINR(s.total_loss || 0, false)}</span>
         </div>
       </td>
+      <td class="num">${s.avg_iv != null ? `${s.avg_iv}%` : "—"}</td>
       ${legTotalsHtml}
       <td class="num ${gCls}">${formatINR(s.gross_pnl, true)}</td>
       <td class="num">${formatINR(s.total_charges)}</td>
@@ -1152,16 +1173,14 @@ function renderComboTradeTable(trades, s) {
 
 function renderBatchTable() {
   const thead = el("batchTableHead");
-  const ivHeads = state.showIvDetails
-    ? `<th class="num sortable" data-sort="avg_iv">IV %</th><th class="num sortable" data-sort="avg_ivp">IVP %</th><th class="num sortable" data-sort="avg_iv_hv">IV/HV</th>`
-    : "";
   thead.innerHTML = `
     <tr>
       <th class="sortable" data-sort="symbol">Stock</th>
       <th>Group</th>
       <th class="num">Lot</th>
       <th class="num sortable" data-sort="est_margin">Margin / Cap</th>
-      ${ivHeads}
+      <th class="num sortable" data-sort="avg_iv" title="Average Entry ATM IV %">Avg IV</th>
+      <th class="num sortable" data-sort="avg_ivp" title="Average 1-Year IV Percentile (<=40 cheap for Long, >=60 rich for Short)">Avg IVP</th>
       <th class="num sortable" data-sort="total_trades">Trades</th>
       <th class="num sortable" data-sort="wins">Wins</th>
       <th class="num sortable" data-sort="losses">Losses</th>
@@ -1195,45 +1214,36 @@ function renderBatchTable() {
       return dir * (va - vb);
     });
 
-  const colSpanBatch = state.showIvDetails ? 16 : 13;
+  const colSpanBatch = 15;
   const tbody = el("batchTableBody");
   tbody.innerHTML = rows.map((r, idx) => {
     const netCls = r.net_pnl >= 0 ? "pos" : "neg";
     const grossCls = r.gross_pnl >= 0 ? "pos" : "neg";
     const ivTxt = r.avg_iv != null ? `${r.avg_iv}%` : "—";
-    const ivpTxt = r.avg_ivp != null ? `${Math.round(r.avg_ivp)}%` : "—";
-    const ivHvTxt = r.avg_iv_hv != null ? `${r.avg_iv_hv}` : "—";
 
     const subTrades = (r.trades || []).map((t) => {
       const tCls = t.net_pnl >= 0 ? "pos" : "neg";
+      const subIv = t.iv != null ? ` · IV ${t.iv}%${t.ivp != null ? ` (P${Math.round(t.ivp)})` : ""}` : "";
       if (state.batchIsCombo) {
         const legParts = (t.legs || []).map((c, li) =>
           c ? `L${li + 1}: ${formatINR(c.net_pnl, true)}` : `L${li + 1}: —`
         ).join(" | ");
         return `
           <div class="sub-trade-item">
-            <span><strong>${t.month}</strong> (${t.entry_date} → ${t.exit_date})</span>
+            <span><strong>${t.month}</strong> (${t.entry_date} → ${t.exit_date})${subIv}</span>
             <span>${legParts}</span>
             <span class="${tCls}"><strong>${formatINR(t.net_pnl, true)}</strong> (${escapeHtml(t.exit_reason)})</span>
           </div>
         `;
       }
-      const tIvNote = state.showIvDetails
-        ? `<span>IV ${t.iv != null ? t.iv + "%" : "—"} (${t.ivp != null ? "P" + Math.round(t.ivp) : "—"}) · 10D ${t.trend_10d != null ? (t.trend_10d >= 0 ? "+" : "") + t.trend_10d + "%" : "—"}</span>`
-        : "";
       return `
         <div class="sub-trade-item">
-          <span><strong>${t.entry_date} → ${t.exit_date}</strong> (Exp ${t.expiry})</span>
+          <span><strong>${t.entry_date} → ${t.exit_date}</strong> (Exp ${t.expiry})${subIv}</span>
           <span>Strike ${t.pe_strike}/${t.ce_strike} · CE ${t.ce_entry}→${t.ce_exit} | PE ${t.pe_entry}→${t.pe_exit}${t.rec_rounds_used ? ` · Long ${formatINR(t.long_net_pnl, true)} + Rec ${formatINR(t.rec_net_pnl, true)}` : ""}</span>
-          ${tIvNote}
           <span class="${tCls}"><strong>${formatINR(t.net_pnl, true)}</strong> (${escapeHtml(t.exit_reason)})</span>
         </div>
       `;
     }).join("");
-
-    const batchIvCells = state.showIvDetails
-      ? `<td class="num">${ivTxt}</td><td class="num"><strong>${ivpTxt}</strong></td><td class="num">${ivHvTxt}</td>`
-      : "";
 
     return `
       <tr class="trade-row" data-bidx="${idx}">
@@ -1241,7 +1251,8 @@ function renderBatchTable() {
         <td>${r.group}</td>
         <td class="num" title="${r.qty} qty">${r.lot_size}</td>
         <td class="num">${formatINRInt(r.est_margin)}</td>
-        ${batchIvCells}
+        <td class="num">${ivTxt}</td>
+        <td class="num">${formatIvpOnly(r.avg_ivp, r.latest_ivp)}</td>
         <td class="num">${r.total_trades}</td>
         <td class="num pos">${r.wins}</td>
         <td class="num neg">${r.losses}</td>
@@ -1275,12 +1286,15 @@ function renderBatchTable() {
   const totRoi = totMargin > 0 ? ((totNet / totMargin) * 100).toFixed(2) : "0.00";
   const totGrossCls = totGross >= 0 ? "pos" : "neg";
   const totNetCls = totNet >= 0 ? "pos" : "neg";
+  const validIvs = rows.filter((r) => r.avg_iv != null);
+  const avgUniverseIv = validIvs.length ? `${(validIvs.reduce((a, r) => a + Number(r.avg_iv), 0) / validIvs.length).toFixed(1)}%` : "—";
 
   el("batchTableFoot").innerHTML = `
     <tr class="total-row">
       <td colspan="3">TOTAL (${rows.length} stocks)</td>
       <td class="num">${formatINRInt(totMargin)}</td>
-      ${state.showIvDetails ? `<td colspan="3"></td>` : ""}
+      <td class="num">${avgUniverseIv}</td>
+      <td class="num">—</td>
       <td class="num">${totTrades}</td>
       <td class="num pos">${totWins}</td>
       <td class="num neg">${totLosses}</td>

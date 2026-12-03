@@ -104,6 +104,8 @@ def main() -> None:
     assert res_combo["is_combo"] is True
     assert s["total_trades"] == 11
     assert s["wins"] == 8 and s["losses"] == 3
+    assert s.get("avg_iv") is not None and s["avg_iv"] > 0, "missing avg_iv"
+    assert res_combo["trades"][-1].get("iv") is not None and res_combo["trades"][-1].get("ivp") is not None, "missing trade iv/ivp"
     assert abs((s["total_profit"] + s["total_loss"]) - s["net_pnl"]) < 0.05
     leg_sum = sum(ls["net_pnl"] for ls in s["leg_summaries"])
     assert abs(leg_sum - s["net_pnl"]) < 0.05, f"leg sum {leg_sum} != net {s['net_pnl']}"

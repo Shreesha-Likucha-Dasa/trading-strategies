@@ -133,8 +133,8 @@ class AppStateV3_1:
         legs_sig = "|".join(leg_signature(lg) for lg in norm_legs)
         first = norm_legs[0]
         cache_params = {
-            "scope": f"v3_1c_{effective_scope}",
-            "symbol": f"v3_1c_{effective_scope}" if is_batch else f"v3_1c_{symbol}",
+            "scope": f"v3_1d_{effective_scope}",
+            "symbol": f"v3_1d_{effective_scope}" if is_batch else f"v3_1d_{symbol}",
             "from_month": from_month,
             "to_month": to_month,
             "entry_day": first["entry_day"],
