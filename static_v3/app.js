@@ -122,7 +122,7 @@ function applyPresetValues(presetId) {
   el("profitTargetSelect").value = String(p.profit_target_pct);
   el("useSlSelect").value = p.use_sl ? "1" : "0";
   el("moveToCostSelect").value = p.move_to_cost ? "1" : "0";
-  el("exitBeforeDteSelect").value = String(p.exit_before_dte || 0);
+  el("exitBeforeDteInput").value = String(p.exit_before_dte || 0);
   el("mfeLockTrigSelect").value = String(p.mfe_lock_trig || 0);
   el("mfeLockFloorSelect").value = String(p.mfe_lock_floor != null ? p.mfe_lock_floor : 2);
   el("combSlPctSelect").value = String(p.comb_sl_pct || 0);
@@ -130,7 +130,19 @@ function applyPresetValues(presetId) {
   el("recTrendThreshSelect").value = String(p.rec_trend_thresh != null ? p.rec_trend_thresh : 2.5);
   el("recCapSelect").value = String(p.rec_r2_cap != null ? p.rec_r2_cap : 4);
   syncTimingVisibility();
+  updateExitBeforeHint();
   updateActiveNote();
+}
+
+function getExitBeforeDte() {
+  return Math.max(0, parseInt(el("exitBeforeDteInput").value || "0", 10) || 0);
+}
+
+function updateExitBeforeHint() {
+  const hint = el("exitBeforeDteHint");
+  if (!hint) return;
+  const exDte = getExitBeforeDte();
+  hint.textContent = exDte > 0 ? `${exDte}-DTE Early` : "Hold Till Expiry";
 }
 
 function setSide(side) {
@@ -168,7 +180,7 @@ function updateActiveNote() {
   const slTxt = el("useSlSelect").value === "1" ? ` · SL X${slOp}${el("slMultSelect").value}Y` : " · No SL";
   const pt = Number(el("profitTargetSelect").value);
   const ptTxt = pt > 0 ? ` · PT ${pt}%` : "";
-  const exDte = Number(el("exitBeforeDteSelect").value || 0);
+  const exDte = getExitBeforeDte();
   const exTxt = exDte > 0 ? ` · Exit ${exDte}-DTE` : "";
   const mfeTrig = Number(el("mfeLockTrigSelect").value || 0);
   const mfeTxt = state.side === "long" && mfeTrig > 0 ? ` · MFE ${mfeTrig}%→+${el("mfeLockFloorSelect").value}%` : "";
@@ -280,12 +292,22 @@ function bindEvents() {
     }
   });
 
-  ["entryTimingSelect", "dteInput", "entryDaySelect", "exactDateSelect", "otmStepsSelect", "wingStepsSelect", "slMultSelect", "profitTargetSelect", "useSlSelect", "moveToCostSelect", "exitBeforeDteSelect", "mfeLockTrigSelect", "mfeLockFloorSelect", "combSlPctSelect", "slRecoveryRoundsSelect", "recTrendThreshSelect", "recCapSelect"].forEach((id) => {
+  ["entryTimingSelect", "dteInput", "entryDaySelect", "exactDateSelect", "otmStepsSelect", "wingStepsSelect", "slMultSelect", "profitTargetSelect", "useSlSelect", "moveToCostSelect", "exitBeforeDteInput", "mfeLockTrigSelect", "mfeLockFloorSelect", "combSlPctSelect", "slRecoveryRoundsSelect", "recTrendThreshSelect", "recCapSelect"].forEach((id) => {
     el(id).addEventListener("change", () => {
+      if (id === "exitBeforeDteInput") {
+        el("exitBeforeDteInput").value = String(getExitBeforeDte());
+        updateExitBeforeHint();
+      }
       el("presetSelect").value = "custom";
       syncTimingVisibility();
       updateActiveNote();
     });
+  });
+
+  el("exitBeforeDteInput").addEventListener("input", () => {
+    el("presetSelect").value = "custom";
+    updateExitBeforeHint();
+    updateActiveNote();
   });
 
   const symInput = el("symbolInput");
@@ -380,7 +402,7 @@ async function runBacktest() {
       sl_mode: "per_leg",
       profit_target_pct: parseFloat(el("profitTargetSelect").value || "0"),
       move_to_cost: el("moveToCostSelect").value === "1",
-      exit_before_dte: parseInt(el("exitBeforeDteSelect").value || "0", 10),
+      exit_before_dte: getExitBeforeDte(),
       mfe_lock_trig: parseFloat(el("mfeLockTrigSelect").value || "0"),
       mfe_lock_floor: parseFloat(el("mfeLockFloorSelect").value || "2"),
       comb_sl_pct: parseFloat(el("combSlPctSelect").value || "0"),

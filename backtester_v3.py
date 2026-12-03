@@ -872,11 +872,16 @@ def _run_single_trade_v2(
     peak_comb_pnl = 0.0
     mfe_locked = False
 
+    exit_before_dte = max(0, int(exit_before_dte or 0))
     start_i = bisect_right(all_dates, entry_dt)
     end_i = bisect_right(all_dates, expiry)
     hold_dates = all_dates[start_i:end_i]
-    if exit_before_dte > 0 and len(hold_dates) > exit_before_dte:
-        hold_dates = hold_dates[:-exit_before_dte]
+    if exit_before_dte > 0:
+        if len(hold_dates) > exit_before_dte:
+            hold_dates = hold_dates[:-exit_before_dte]
+        elif hold_dates:
+            hold_dates = []
+            exit_reason = f"Exit {exit_before_dte}-DTE"
     for cur_dt in hold_dates:
         cur = get_day(cur_dt, symbol)
         if not cur:

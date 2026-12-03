@@ -101,7 +101,7 @@ class AppStateV3:
         wing_steps = int(params.get("wing_steps") or 0)
         profit_target_pct = float(params.get("profit_target_pct") if params.get("profit_target_pct") is not None else 40.0)
         move_to_cost = bool(params.get("move_to_cost", False))
-        exit_before_dte = int(params.get("exit_before_dte") or 0)
+        exit_before_dte = max(0, int(params.get("exit_before_dte") or 0))
         mfe_lock_trig = float(params.get("mfe_lock_trig") if params.get("mfe_lock_trig") is not None else 0.0)
         mfe_lock_floor = float(params.get("mfe_lock_floor") if params.get("mfe_lock_floor") is not None else 2.0)
         comb_sl_pct = float(params.get("comb_sl_pct") if params.get("comb_sl_pct") is not None else 0.0)

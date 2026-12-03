@@ -193,12 +193,18 @@
           </div>
 
           <div class="field">
-            <label for="exitBeforeDteSelect">Exit Before Expiry</label>
-            <select id="exitBeforeDteSelect">
+            <label for="exitBeforeDteInput">Exit Before Expiry <span class="label-hint" id="exitBeforeDteHint">Hold Till Expiry</span></label>
+            <input type="number" id="exitBeforeDteInput" value="0" min="0" step="1" list="exitBeforeDteSuggestions" placeholder="0 = Expiry" />
+            <datalist id="exitBeforeDteSuggestions">
               <option value="0">Hold Till Expiry</option>
-              <option value="4">Exit 4-DTE Early (Theta Cut)</option>
-              <option value="5">Exit 5-DTE Early</option>
-            </select>
+              <option value="1">1-DTE Early</option>
+              <option value="2">2-DTE Early</option>
+              <option value="3">3-DTE Early</option>
+              <option value="4">4-DTE Early (Theta Cut)</option>
+              <option value="5">5-DTE Early</option>
+              <option value="7">7-DTE Early</option>
+              <option value="10">10-DTE Early</option>
+            </datalist>
           </div>
         </div>
 
