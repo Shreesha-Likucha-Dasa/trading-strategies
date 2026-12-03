@@ -3,296 +3,396 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>All-Weather 4-Engine Strategy Lab V3 · NSE F&amp;O</title>
+  <title>Straddle Strategy Lab V3 · NSE F&amp;O</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <div class="app-shell">
-    <!-- Left Configuration Rail -->
-    <aside class="sidebar">
-      <div class="sidebar-head">
-        <div class="brand-badge">V3</div>
+  <div class="page">
+    <!-- Clean Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">Δ3</div>
         <div>
-          <div class="brand-title">All-Weather Lab</div>
-          <div class="brand-sub">Multi-Engine Portfolio</div>
+          <h1>Straddle Strategy Lab V3</h1>
+          <p class="subtitle">V2 Core + MFE Profit Lock &amp; SL-Triggered Phoenix Recovery · Zerodha Charges Included</p>
         </div>
       </div>
 
-      <form id="v3Form" class="sidebar-form">
-        <div class="control-block">
-          <label class="block-label" for="presetSelect">Portfolio Tier Preset</label>
-          <select id="presetSelect" class="input-select"></select>
-          <p class="hint-text" id="presetDesc"></p>
-        </div>
+      <div class="source-wrap">
+        <div class="source-pill" id="sourceSummary">Loading Bhavcopy...</div>
+        <button type="button" class="btn-ghost" id="togglePathBtn">Change Folder</button>
+      </div>
+    </header>
 
-        <div class="control-block">
-          <div class="row-2">
-            <div>
-              <label class="block-label" for="fromMonth">From Month</label>
-              <select id="fromMonth" class="input-select"></select>
-            </div>
-            <div>
-              <label class="block-label" for="toMonth">To Month</label>
-              <select id="toMonth" class="input-select"></select>
-            </div>
-          </div>
-          <label class="check-row">
-            <input type="checkbox" id="completeOnlyCheck" checked />
-            <span>Complete-data months only (exclude sparse 2025 months)</span>
-          </label>
-        </div>
-
-        <div class="control-block">
-          <span class="block-label">Execution &amp; Slippage Model</span>
-          <div class="seg-control" id="stressSeg">
-            <button type="button" class="seg-item active" data-value="base">Base (Zerodha)</button>
-            <button type="button" class="seg-item" data-value="harsh">Harsh Stress</button>
-          </div>
-          <p class="hint-text" id="stressHint">Exact 2026 Zerodha brokerage + 0.15% sell STT + statutory taxes.</p>
-        </div>
-
-        <div class="engines-stack">
-          <div class="stack-title">Active Strategy Engines</div>
-
-          <!-- Engine 1 -->
-          <div class="eng-box" data-eng="e1">
-            <div class="eng-box-head">
-              <label class="eng-toggle">
-                <input type="checkbox" id="e1On" checked />
-                <span class="dot dot-e1"></span>
-                <span class="eng-name">E1 · BANKNIFTY 14D</span>
-              </label>
-              <div class="lot-mini">
-                <span>Lots</span>
-                <input type="number" id="e1Lots" value="1" min="1" max="50" />
-              </div>
-            </div>
-            <details class="eng-params">
-              <summary>Parameters (DTE 14 · ATM · SL 0.75·Y · PT 40%)</summary>
-              <div class="param-grid">
-                <label>DTE<input type="number" id="e1Dte" value="14" min="5" max="18" /></label>
-                <label>SL (×Y)<input type="number" id="e1Sl" value="0.75" step="0.05" min="0.2" max="1.5" /></label>
-                <label>PT %<input type="number" id="e1Pt" value="40" step="5" min="0" max="90" /></label>
-              </div>
-            </details>
-          </div>
-
-          <!-- Engine 2 -->
-          <div class="eng-box" data-eng="e2">
-            <div class="eng-box-head">
-              <label class="eng-toggle">
-                <input type="checkbox" id="e2On" checked />
-                <span class="dot dot-e2"></span>
-                <span class="eng-name">E2 · NIFTY 14D OTM+2</span>
-              </label>
-              <div class="lot-mini">
-                <span>Lots</span>
-                <input type="number" id="e2Lots" value="1" min="1" max="50" />
-              </div>
-            </div>
-            <details class="eng-params">
-              <summary>Parameters (DTE 14 · OTM+2 · SL 0.75·Y · Expiry)</summary>
-              <div class="param-grid">
-                <label>DTE<input type="number" id="e2Dte" value="14" min="5" max="18" /></label>
-                <label>OTM<input type="number" id="e2Otm" value="2" min="0" max="4" /></label>
-                <label>SL (×Y)<input type="number" id="e2Sl" value="0.75" step="0.05" min="0.2" max="1.5" /></label>
-                <label>PT %<input type="number" id="e2Pt" value="0" step="5" min="0" max="90" /></label>
-              </div>
-            </details>
-          </div>
-
-          <!-- Engine 3 -->
-          <div class="eng-box" data-eng="e3">
-            <div class="eng-box-head">
-              <label class="eng-toggle">
-                <input type="checkbox" id="e3On" checked />
-                <span class="dot dot-e3"></span>
-                <span class="eng-name">E3 · NIFTY Weekly Spread</span>
-              </label>
-              <div class="lot-mini">
-                <span>Lots</span>
-                <input type="number" id="e3Lots" value="1" min="1" max="50" />
-              </div>
-            </div>
-            <details class="eng-params">
-              <summary>Parameters (DTE 3 · OTM+2 · Wing 8 · MTM 125%)</summary>
-              <div class="param-grid">
-                <label>DTE<input type="number" id="e3Dte" value="3" min="1" max="5" /></label>
-                <label>OTM<input type="number" id="e3Otm" value="2" min="0" max="4" /></label>
-                <label>Wing<input type="number" id="e3Wing" value="8" min="2" max="12" /></label>
-                <label>MTM SL%<input type="number" id="e3MtmSl" value="125" step="25" min="50" max="300" /></label>
-              </div>
-            </details>
-          </div>
-
-          <!-- Engine 4 -->
-          <div class="eng-box" data-eng="e4">
-            <div class="eng-box-head">
-              <label class="eng-toggle">
-                <input type="checkbox" id="e4On" checked />
-                <span class="dot dot-e4"></span>
-                <span class="eng-name">E4 · Top-10 NIFTY50</span>
-              </label>
-              <div class="lot-mini">
-                <span>Lots</span>
-                <input type="number" id="e4Lots" value="1" min="1" max="20" />
-              </div>
-            </div>
-            <details class="eng-params">
-              <summary>Parameters (DTE 7 · OTM+1 · Calm IV/HV)</summary>
-              <div class="param-grid">
-                <label>DTE<input type="number" id="e4Dte" value="7" min="5" max="14" /></label>
-                <label>OTM<input type="number" id="e4Otm" value="1" min="0" max="3" /></label>
-                <label>Top-K<input type="number" id="e4TopK" value="10" min="1" max="50" /></label>
-                <label>Min Vol<input type="number" id="e4MinVol" value="200" step="50" min="0" max="5000" /></label>
-                <label>SL %<input type="number" id="e4Sl" value="0.75" step="0.05" min="0.2" max="1.5" /></label>
-                <label>PT %<input type="number" id="e4Pt" value="45" step="5" min="0" max="90" /></label>
-                <label>Max |10D|%<input type="number" id="e4MaxTrend" value="5" step="0.5" min="1" max="50" /></label>
-                <label>Min IV/HV<input type="number" id="e4MinIvhv" value="0.95" step="0.05" min="0" max="5" /></label>
-              </div>
-            </details>
-          </div>
-        </div>
-
-        <button type="submit" class="btn-run" id="runBtn">Run Portfolio Backtest</button>
-        <p class="hint-text" id="runStatus"></p>
+    <!-- Collapsible Bhavcopy Path Bar -->
+    <section class="path-drawer hidden" id="pathDrawer">
+      <form id="pathForm" class="path-form">
+        <label for="bhavPathInput">Bhavcopy Folder Path</label>
+        <input type="text" id="bhavPathInput" placeholder="e.g. nse_fo_bhavcopy/2026" autocomplete="off" />
+        <button type="submit" class="btn-secondary">Load Folder</button>
+        <button type="button" class="btn-ghost" id="cancelPathBtn">Cancel</button>
       </form>
-    </aside>
+      <div class="path-error hidden" id="pathError"></div>
+    </section>
 
-    <!-- Main Dashboard Workspace -->
-    <main class="workspace">
-      <header class="ws-header">
-        <div>
-          <h1>All-Weather 4-Engine Options Strategy Visualizer</h1>
-          <p class="ws-sub">Diversified Index Straddles/Strangles + Weekly Trend Spreads + Calm High-IV/HV Stock Portfolio</p>
+    <!-- Single Minimal Control Strip -->
+    <section class="card controls-card">
+      <form id="backtestForm" class="controls-grid v2-grid">
+        <div class="field field-symbol">
+          <label for="symbolInput">Stock / Scope</label>
+          <div class="combo" id="symbolCombo">
+            <input
+              type="text"
+              id="symbolInput"
+              value="ALL NIFTY 50"
+              placeholder="Search NIFTY, stock, or All..."
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <span class="combo-tag" id="symbolTag">Batch</span>
+            <div class="combo-menu hidden" id="symbolMenu"></div>
+          </div>
         </div>
-        <div class="source-controls">
-          <span class="source-badge" id="sourceSummary">Loading Bhavcopy...</span>
-          <button type="button" class="btn-outline" id="togglePathBtn">Folder</button>
-        </div>
-      </header>
 
-      <section class="path-bar hidden" id="pathDrawer">
-        <form id="pathForm" class="path-form">
-          <input type="text" id="bhavPathInput" placeholder="Path to Bhavcopy folder (e.g. nse_fo_bhavcopy)" />
-          <button type="submit" class="btn-sm">Load</button>
-          <button type="button" class="btn-outline" id="cancelPathBtn">Cancel</button>
-        </form>
-        <div class="err-msg hidden" id="pathError"></div>
+        <div class="field">
+          <label for="presetSelect">Strategy Preset</label>
+          <select id="presetSelect"></select>
+        </div>
+
+        <div class="field">
+          <label for="fromMonth">From Month</label>
+          <select id="fromMonth"></select>
+        </div>
+
+        <div class="field">
+          <label for="toMonth">To Month</label>
+          <select id="toMonth"></select>
+        </div>
+
+        <div class="field field-lots">
+          <label for="lotsInput">Lots <span class="label-hint" id="lotSizeHint"></span></label>
+          <div class="stepper">
+            <button type="button" class="step-btn" id="lotsMinus" aria-label="Decrease lots">−</button>
+            <input type="number" id="lotsInput" value="1" min="1" max="500" />
+            <button type="button" class="step-btn" id="lotsPlus" aria-label="Increase lots">+</button>
+          </div>
+        </div>
+
+        <div class="field field-cta">
+          <button type="submit" class="btn-primary" id="runBtn">Run</button>
+        </div>
+      </form>
+
+      <!-- Quiet Sub-Bar -->
+      <div class="subbar">
+        <div class="pill-group">
+          <span class="pill-label">Side</span>
+          <div class="segmented" id="sideSegment">
+            <button type="button" class="seg-btn active" data-value="short">Short</button>
+            <button type="button" class="seg-btn" data-value="long">Long</button>
+          </div>
+        </div>
+
+        <div class="pill-group">
+          <span class="pill-label">Scope</span>
+          <div class="segmented" id="scopeSegment">
+            <button type="button" class="seg-btn" data-value="single">Single</button>
+            <button type="button" class="seg-btn active" data-value="nifty50">All NIFTY 50</button>
+            <button type="button" class="seg-btn" data-value="all_stocks">All F&amp;O</button>
+          </div>
+        </div>
+
+        <div class="pill-group">
+          <span class="pill-label" id="activeSummaryNote">Short · 7 DTE · ATM · SL Y×0.75 · PT 40%</span>
+        </div>
+
+        <button type="button" class="btn-ghost" id="toggleToppingsBtn">Customize Toppings ▾</button>
+      </div>
+
+      <!-- Collapsible Toppings Drawer (keeps UI minimal by default) -->
+      <div class="toppings-drawer hidden" id="toppingsDrawer">
+        <div class="toppings-grid">
+          <div class="field">
+            <label for="entryTimingSelect">Entry Timing</label>
+            <select id="entryTimingSelect">
+              <option value="dte">N Trading Days Before Expiry (DTE)</option>
+              <option value="day_of_month">Day of Month</option>
+              <option value="exact_date">Exact Date</option>
+            </select>
+          </div>
+
+          <div class="field" id="dteField">
+            <label for="dteInput">DTE Target (Days Before Expiry)</label>
+            <input type="number" id="dteInput" value="7" min="1" max="20" />
+          </div>
+
+          <div class="field hidden" id="entryDayField">
+            <label for="entryDaySelect">Day of Month</label>
+            <select id="entryDaySelect"></select>
+          </div>
+
+          <div class="field hidden" id="exactDateField">
+            <label for="exactDateSelect">Exact Trading Date</label>
+            <select id="exactDateSelect"></select>
+          </div>
+
+          <div class="field">
+            <label for="otmStepsSelect">Strike Offset</label>
+            <select id="otmStepsSelect">
+              <option value="0">ATM Straddle (0)</option>
+              <option value="1">OTM +1 Strike Strangle</option>
+              <option value="2">OTM +2 Strikes Strangle</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="wingStepsSelect">Hedge Wings (Iron Fly/Condor)</label>
+            <select id="wingStepsSelect">
+              <option value="0">None (Naked Short)</option>
+              <option value="1">Wing ±1 Strike</option>
+              <option value="2">Wing ±2 Strikes</option>
+              <option value="3">Wing ±3 Strikes</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="slMultSelect">Stop Loss (SL)</label>
+            <select id="slMultSelect"></select>
+          </div>
+
+          <div class="field">
+            <label for="profitTargetSelect">Profit Target Lock</label>
+            <select id="profitTargetSelect">
+              <option value="0">Off (Hold to Expiry)</option>
+              <option value="15">15% of Credit</option>
+              <option value="20">20% of Credit</option>
+              <option value="25">25% of Credit</option>
+              <option value="30">30% of Credit</option>
+              <option value="35">35% of Credit</option>
+              <option value="40" selected>40% of Premium</option>
+              <option value="50">50% of Premium</option>
+              <option value="75">75% of Premium</option>
+              <option value="100">100% of Premium</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="useSlSelect">SL Active</label>
+            <select id="useSlSelect">
+              <option value="1" id="useSlYesOpt">Yes (X + k·Y)</option>
+              <option value="0">No SL</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="moveToCostSelect">Whipsaw Guard</label>
+            <select id="moveToCostSelect">
+              <option value="0">Off</option>
+              <option value="1">Move Other Leg SL to Cost</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="exitBeforeDteSelect">Exit Before Expiry</label>
+            <select id="exitBeforeDteSelect">
+              <option value="0">Hold Till Expiry</option>
+              <option value="4">Exit 4-DTE Early (Theta Cut)</option>
+              <option value="5">Exit 5-DTE Early</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="v3-drawer-sep">V3 Long Shield &amp; SL-Triggered Phoenix Recovery</div>
+        <div class="toppings-grid">
+          <div class="field">
+            <label for="mfeLockTrigSelect">MFE Breakeven Lock</label>
+            <select id="mfeLockTrigSelect">
+              <option value="0">Off</option>
+              <option value="35">Trigger at +35% MFE</option>
+              <option value="45" selected>Trigger at +45% MFE</option>
+              <option value="55">Trigger at +55% MFE</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="mfeLockFloorSelect">MFE Locked Floor %</label>
+            <select id="mfeLockFloorSelect">
+              <option value="2" selected>+2% Floor</option>
+              <option value="5">+5% Floor</option>
+              <option value="10">+10% Floor</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="combSlPctSelect">Early Combined MTM SL</label>
+            <select id="combSlPctSelect">
+              <option value="0" selected>Off (Per-Leg SL Only)</option>
+              <option value="18">-18% Combined MTM</option>
+              <option value="22">-22% Combined MTM</option>
+              <option value="25">-25% Combined MTM</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="slRecoveryRoundsSelect">Phoenix SL Recovery</label>
+            <select id="slRecoveryRoundsSelect">
+              <option value="0">Off (Pure V2 Long)</option>
+              <option value="1">1 Round (Same-Month Only)</option>
+              <option value="2">2 Rounds (1-Roll 7-DTE)</option>
+              <option value="4">4 Rounds (Phoenix-4)</option>
+              <option value="6" selected>6 Rounds (Phoenix-6)</option>
+              <option value="8">8 Rounds (Phoenix-8)</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="recTrendThreshSelect">Recovery 7D Trend Filter</label>
+            <select id="recTrendThreshSelect">
+              <option value="0">Off (Always Strangle)</option>
+              <option value="2.0">±2.0% Directional</option>
+              <option value="2.5" selected>±2.5% Directional (Index)</option>
+              <option value="3.0">±3.0% Directional (Stocks)</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="recCapSelect">Recovery Max Lot Cap</label>
+            <select id="recCapSelect">
+              <option value="2">Up to 2× Lots</option>
+              <option value="3">Up to 3× Lots</option>
+              <option value="4" selected>Up to 4× Lots</option>
+              <option value="5">Up to 5× Lots</option>
+            </select>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="card progress-card hidden" id="progressCard">
+      <div class="progress-head">
+        <span class="progress-title" id="progressTitle">Running backtest...</span>
+        <span class="progress-pct" id="progressPct">0% complete · 100% pending</span>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill" id="progressFill" style="width: 0%"></div>
+      </div>
+      <div class="progress-sub" id="progressSub">Preparing Bhavcopy data...</div>
+    </div>
+
+    <div class="alert hidden" id="errorBanner"></div>
+
+    <div class="card idle-hint" id="idleHint">
+      Choose your stock/scope, month range, lots, and strategy preset above, then click <strong>Run</strong>.
+    </div>
+
+    <main id="resultsArea" class="results hidden">
+      <section class="kpi-grid">
+        <div class="card kpi">
+          <div class="kpi-label" id="kpiNetLabel">Net P&amp;L (After Zerodha)</div>
+          <div class="kpi-value" id="kpiNetPnl">—</div>
+          <div class="kpi-sub" id="kpiGrossSub">—</div>
+        </div>
+
+        <div class="card kpi">
+          <div class="kpi-label" id="kpiWinLabel">Win Rate &amp; Trades</div>
+          <div class="kpi-value" id="kpiWinRate">—</div>
+          <div class="kpi-sub" id="kpiTradesSub">—</div>
+        </div>
+
+        <div class="card kpi">
+          <div class="kpi-label">Cost of Strategy</div>
+          <div class="kpi-value" id="kpiCharges">—</div>
+          <div class="kpi-sub" id="kpiMarginSub">—</div>
+        </div>
+
+        <div class="card kpi">
+          <div class="kpi-label" id="kpiDdLabel">Max Drawdown</div>
+          <div class="kpi-value" id="kpiDrawdown">—</div>
+          <div class="kpi-sub" id="kpiAvgSub">—</div>
+        </div>
       </section>
 
-      <div class="loading-banner hidden" id="loadingBanner">
-        <span class="spinner"></span>
-        <span>Simulating multi-engine portfolio across Bhavcopy files...</span>
-      </div>
-      <div class="err-msg hidden" id="runError"></div>
-
-      <!-- KPI Hero Grid -->
-      <section class="kpi-grid" id="kpiGrid"></section>
-
-      <!-- Counterpart Stress Comparison Strip -->
-      <section class="compare-strip hidden" id="compareStrip"></section>
-
-      <!-- Charts Row -->
-      <section class="charts-grid">
-        <div class="panel">
-          <div class="panel-head">
-            <div>
-              <h2>Cumulative Equity Curve</h2>
-              <span class="panel-sub">Combined Portfolio vs Individual Engine Curves (₹)</span>
-            </div>
-            <div class="legend-pills" id="equityLegend"></div>
+      <section class="mid-grid">
+        <div class="card chart-card">
+          <div class="card-head">
+            <h2 id="chartTitle">Cumulative Net P&amp;L</h2>
+            <span class="card-meta" id="chartMeta"></span>
           </div>
           <div class="chart-wrap" id="equityChartWrap"></div>
         </div>
 
-        <div class="panel">
-          <div class="panel-head">
-            <div>
-              <h2>Monthly P&amp;L &amp; Engine Attribution</h2>
-              <span class="panel-sub">Stacked engine contributions + net monthly outcome (₹)</span>
-            </div>
+        <div class="card cost-card">
+          <div class="card-head">
+            <h2>Zerodha Cost Breakdown</h2>
+            <span class="card-meta">NSE F&amp;O</span>
           </div>
-          <div class="chart-wrap" id="monthlyChartWrap"></div>
+          <dl class="cost-list" id="costBreakdownList"></dl>
+          <div class="margin-box" id="marginBox"></div>
         </div>
       </section>
 
-      <!-- 4 Engine Summary Cards -->
-      <section class="engine-cards-grid" id="engineCardsGrid"></section>
-
-      <!-- Tabbed Breakdown: Monthly Table vs Trade Log -->
-      <section class="panel table-panel">
-        <div class="panel-head">
-          <div class="tabs">
-            <button type="button" class="tab-btn active" data-tab="monthly">Monthly Matrix</button>
-            <button type="button" class="tab-btn" data-tab="trades">Trade-by-Trade Ledger <span class="badge-count" id="tradeCountBadge">0</span></button>
-          </div>
-          <div class="trade-filters hidden" id="tradeFilters">
-            <select id="filterEngine" class="input-select sm">
-              <option value="ALL">All Engines</option>
-              <option value="E1">E1 · BANKNIFTY</option>
-              <option value="E2">E2 · NIFTY 14D</option>
-              <option value="E3">E3 · Weekly Spread</option>
-              <option value="E4">E4 · NIFTY50 Stocks</option>
-            </select>
-            <select id="filterMonth" class="input-select sm">
-              <option value="ALL">All Months</option>
-            </select>
-            <select id="filterOutcome" class="input-select sm">
-              <option value="ALL">All Trades</option>
-              <option value="WIN">Winners Only</option>
-              <option value="LOSS">Losses Only</option>
-            </select>
-          </div>
+      <section class="card table-card hidden" id="singleTableCard">
+        <div class="card-head">
+          <h2>Trade Log</h2>
+          <span class="card-meta" id="tableMeta">Click any row for leg details</span>
         </div>
-
-        <div id="monthlyTab" class="table-scroll">
-          <table class="data-table" id="monthlyTable">
+        <div class="table-scroll">
+          <table>
             <thead>
               <tr>
-                <th>Month</th>
-                <th class="num">E1 BN14</th>
-                <th class="num">E2 NF14</th>
-                <th class="num">E3 WkNF</th>
-                <th class="num">E4 Stk10</th>
+                <th>Date</th>
+                <th>Expiry</th>
+                <th class="num">ATM</th>
+                <th class="num iv-col hidden">IV / IVP</th>
+                <th class="num iv-col hidden">Trend 10D</th>
+                <th class="num">CE / PE Entry</th>
+                <th class="num">SL Trigger</th>
+                <th class="num">Exit (CE / PE)</th>
                 <th class="num">Gross</th>
-                <th class="num">Charges+Slip</th>
+                <th class="num">Zerodha</th>
                 <th class="num">Net P&amp;L</th>
-                <th class="num">Cum Net</th>
-                <th class="num">Monthly ROI</th>
-                <th class="num">Trades</th>
+                <th>Status</th>
               </tr>
             </thead>
-            <tbody></tbody>
+            <tbody id="tradeTableBody"></tbody>
           </table>
         </div>
+      </section>
 
-        <div id="tradesTab" class="table-scroll hidden">
-          <table class="data-table" id="tradesTable">
+      <section class="card table-card" id="batchTableCard">
+        <div class="card-head">
+          <div>
+            <h2>All Stocks Results</h2>
+            <span class="card-meta" id="batchMeta">Click any stock row to view trades</span>
+          </div>
+          <input type="text" id="batchSearchInput" class="batch-search" placeholder="Filter stock..." autocomplete="off" />
+        </div>
+        <div class="table-scroll">
+          <table>
             <thead>
               <tr>
-                <th>Engine</th>
-                <th>Symbol</th>
-                <th>Structure</th>
-                <th>Entry</th>
-                <th>Exit</th>
-                <th>Expiry</th>
-                <th>Strikes</th>
-                <th class="num">Qty</th>
-                <th class="num">Gross</th>
-                <th class="num">Chg+Slip</th>
-                <th class="num">Net P&amp;L</th>
-                <th>Reason / Signal</th>
+                <th class="sortable" data-sort="symbol">Stock</th>
+                <th>Group</th>
+                <th class="num">Lot</th>
+                <th class="num sortable" data-sort="est_margin">Margin / Cap</th>
+                <th class="num sortable iv-col hidden" data-sort="avg_iv">IV %</th>
+                <th class="num sortable iv-col hidden" data-sort="avg_ivp">IVP %</th>
+                <th class="num sortable iv-col hidden" data-sort="avg_iv_hv">IV/HV</th>
+                <th class="num sortable" data-sort="total_trades">Trades</th>
+                <th class="num sortable" data-sort="wins">Wins</th>
+                <th class="num sortable" data-sort="gross_pnl">Gross</th>
+                <th class="num sortable" data-sort="total_charges">Zerodha</th>
+                <th class="num sortable" data-sort="net_pnl">Net P&amp;L</th>
+                <th class="num sortable" data-sort="roi_pct">ROI %</th>
               </tr>
             </thead>
-            <tbody></tbody>
+            <tbody id="batchTableBody"></tbody>
           </table>
         </div>
       </section>
     </main>
   </div>
 
-  <div class="tooltip hidden" id="chartTooltip"></div>
   <script src="/app.js"></script>
 </body>
 </html>

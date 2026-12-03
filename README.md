@@ -1,6 +1,6 @@
-# NSE F&O Options Simulator & Strategy Lab (V1 · V2 · V3)
+# NSE F&O Options Simulator & Strategy Lab (V1 · V2 · V3 · All-Weather)
 
-A pure-Python NSE F&O Bhavcopy backtesting suite and multi-version web visualizer featuring exact **Zerodha 2026 brokerage & statutory taxes**, persistent SQLite caching, Black-Scholes IV/IVP/HV20 analytics, and a researched **All-Weather 4-Engine Strategy** built for minimal monthly drawdowns.
+A pure-Python NSE F&O Bhavcopy backtesting suite and multi-version web visualizer featuring exact **Zerodha 2026 brokerage & statutory taxes**, persistent SQLite caching, Black-Scholes IV/IVP/HV20 analytics, V3 **MFE Profit Lock + SL-Triggered Phoenix Recovery** for Long Straddles, and the **All-Weather 4-Engine Portfolio**.
 
 ---
 
@@ -10,7 +10,8 @@ A pure-Python NSE F&O Bhavcopy backtesting suite and multi-version web visualize
 | :--- | :--- | :--- | :--- | :---: | :--- |
 | **V1** | `app.py` | `backtester.py` | `static/` | `8765` | Classic positional monthly ATM short straddle + SL modes |
 | **V2** | `app_v2.py` | `backtester_v2.py` | `static_v2/` | `8766` | Theta-window entries, Long/Short straddles, OTM strangles, wings, profit targets & IV overlays |
-| **V3** | `app_v3.py` | `backtester_v3.py` | `static_v3/` | `8767` | **All-Weather 4-Engine Portfolio** visualizer (monthly index + weekly trend spreads + NIFTY 50 stock basket) |
+| **V3** | `app_v3.py` | `backtester_v3.py` | `static_v3/` | `8767` | V2 Core + **MFE Profit Lock & SL-Triggered Phoenix Recovery** (>95% Index Long WR) |
+| **All-Weather** | `app_all_weather.py` | `backtester_all_weather.py` | `static_all_weather/` | `8768` | **All-Weather 4-Engine Portfolio** visualizer (monthly index + weekly trend spreads + NIFTY 50 stock basket) |
 
 Supporting modules:
 * `bhavcopy_loader.py` — Parses NSE UDiFF & Legacy `.zip`/`.csv` F&O Bhavcopy archives into structured daily option/futures chains.
@@ -40,8 +41,11 @@ python3 app.py              # http://127.0.0.1:8765
 python3 app_v2.py           # http://127.0.0.1:8766
 python3 app_v2.py --show-iv # Includes IV, IVP%, HV20, IV/HV, and 10D Trend columns
 
-# V3: All-Weather 4-Engine Portfolio Visualizer (light theme matching V2)
+# V3: V2 Core + MFE Profit Lock & SL-Triggered Phoenix Recovery
 python3 app_v3.py           # http://127.0.0.1:8767
+
+# All-Weather: 4-Engine Portfolio Visualizer
+python3 app_all_weather.py  # http://127.0.0.1:8768
 ```
 
 ### 3. Run CLI Backtest & Unit Tests
@@ -89,7 +93,16 @@ Additional V2 custom toppings:
 
 ---
 
-### V3 Strategies (`backtester_v3.py` / `app_v3.py` & `strategy_research_backtest.py`)
+### V3 Strategies (`backtester_v3.py` / `app_v3.py`)
+Clones V2 (`backtester_v2.py` / `app_v2.py` untouched) and adds Long Straddle loss-negation overlays:
+* **MFE Profit-Floor Lock (`mfe_lock_trig`, `mfe_lock_floor`)**: Once combined Long Straddle MTM reaches `+45%` of entry debit, raises the surviving leg's SL on subsequent days to lock at least `+2%` net profit, eliminating whipsaw reversals without capping big runners.
+* **SL-Triggered Phoenix Recovery (`sl_recovery_rounds`)**: When a Long trade closes at a net loss (`Both Legs SL` or `Expiry`), automatically clubs:
+  * **Round 1 (Same-Month Shield)**: Enters `OTM+1` short strangle (or 7D trend-filtered directional side if `|7D trend| > 2.5%`) for the remainder of the expiry (`>= 3` trading days), with `0.75×Y` SL, `35%` PT, and Whipsaw Guard (`move_to_cost`).
+  * **Rounds 2–K (7-DTE Phoenix Rounds)**: If net loss remains, deploys at most 1 round per subsequent monthly expiry at the `7-DTE` theta sweet spot (`40%` PT, `0.75×Y` SL, Whipsaw Guard, `±2.5%`–`3.0%` 7D trend filter, bounded lot cap).
+
+---
+
+### All-Weather 4-Engine Strategies (`backtester_all_weather.py` / `app_all_weather.py` & `strategy_research_backtest.py`)
 The V3 system combines **four low-correlation engines** designed to minimize losing months while generating steady returns across calm, trending, and volatile regimes.
 
 #### The 4 Strategy Engines
