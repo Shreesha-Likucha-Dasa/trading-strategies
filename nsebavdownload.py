@@ -9,7 +9,7 @@ import requests
 from bhavcopy_loader import cache_bhavcopy_file
 
 # ================= CONFIGURATION =================
-START_DATE = date(2026, 1, 1)
+START_DATE = date(2024, 1, 1)
 END_DATE = date(2026, 11, 28)
 UDIFF_SWITCH_DATE = date(2024, 7, 8)  # NSE switched from Legacy to UDiFF on Jul 8, 2024
 

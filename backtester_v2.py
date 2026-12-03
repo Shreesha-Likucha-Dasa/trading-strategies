@@ -10,12 +10,235 @@ Preserves the original backtester.py untouched while adding research-backed over
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Tuple
+from bisect import bisect_right
+from collections import OrderedDict
+import hashlib
+import os
+import pickle
+import sqlite3
+import threading
+import zlib
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from backtester import SL_MULTIPLIERS, _compute_sl_setup, _select_atm_strike, pick_monthly_expiry
 from bhavcopy_loader import BhavcopyStore
 from iv_metrics import compute_entry_metrics
 from zerodha_charges import calculate_straddle_charges, estimate_straddle_margin
+
+
+def _select_atm_v2(exp_options: dict, ref_price: float):
+    """Fast ATM strike picker supporting both OptionRow objects and 5-tuples (o,h,l,c,lot)."""
+    strikes = sorted({strike for (strike, _) in exp_options.keys()})
+    valid = []
+    for s in strikes:
+        ce = exp_options.get((s, "CE"))
+        pe = exp_options.get((s, "PE"))
+        if ce is None or pe is None:
+            continue
+        ce_c = ce[3] if type(ce) is tuple else ce.close
+        pe_c = pe[3] if type(pe) is tuple else pe.close
+        if ce_c > 0 and pe_c > 0:
+            valid.append((s, ce, pe, ce_c, pe_c))
+    if not valid:
+        return None
+    if ref_price > 0:
+        best = min(valid, key=lambda item: abs(item[0] - ref_price))
+    else:
+        best = min(valid, key=lambda item: abs(item[3] - item[4]))
+    return best[0], best[1], best[2]
+
+
+class _SlimOpt:
+    """Lightweight option quote wrapper (kept for backward compatibility)."""
+
+    __slots__ = ("open", "high", "low", "close", "lot_size")
+
+    def __init__(self, o: float, h: float, l: float, c: float, lot: int) -> None:
+        self.open = o
+        self.high = h
+        self.low = l
+        self.close = c
+        self.lot_size = lot
+
+
+class _SlimDay:
+    """Lightweight symbol-day container matching DaySymbolData fields used by V2."""
+
+    __slots__ = ("underlying_close", "lot_size", "options_by_expiry")
+
+    def __init__(self, underlying_close: float, lot_size: int, options_by_expiry: dict) -> None:
+        self.underlying_close = underlying_close
+        self.lot_size = lot_size
+        self.options_by_expiry = options_by_expiry
+
+
+def _month_sig(store: BhavcopyStore, m_dates: List[str]) -> str:
+    h = hashlib.sha256()
+    files_by_date = store.index.files_by_date if store.index else {}
+    for d in m_dates:
+        p = files_by_date.get(d, "")
+        try:
+            st = os.stat(p)
+            h.update(f"{d}|{st.st_mtime_ns}|{st.st_size}\n".encode("utf-8"))
+        except OSError:
+            h.update(f"{d}|missing\n".encode("utf-8"))
+    return h.hexdigest()
+
+
+class _V2MonthCache:
+    """Two-tier (RAM + SQLite) monthly-expiry slim cache for fast V2 re-runs."""
+
+    def __init__(self, db_path: str, max_full_months: int = 16, max_filtered_months: int = 48) -> None:
+        self.db_path = os.path.abspath(db_path)
+        self._lock = threading.Lock()
+        self._conn: Optional[sqlite3.Connection] = None
+        self._max_full = max(4, int(max_full_months))
+        self._max_filtered = max(8, int(max_filtered_months))
+        self._full_ram: OrderedDict[Tuple[str, str], Dict[str, Dict[str, _SlimDay]]] = OrderedDict()
+        self._filtered_ram: OrderedDict[Tuple[str, str, str], Dict[str, Dict[str, _SlimDay]]] = OrderedDict()
+
+    def _get_conn(self) -> sqlite3.Connection:
+        if self._conn is None:
+            os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
+            self._conn = sqlite3.connect(self.db_path, timeout=30.0, check_same_thread=False)
+            self._conn.execute("PRAGMA journal_mode=WAL;")
+            self._conn.execute("PRAGMA synchronous=NORMAL;")
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS cached_v2_months (
+                    cache_key TEXT PRIMARY KEY,
+                    month_sig TEXT NOT NULL,
+                    payload BLOB NOT NULL
+                )
+                """
+            )
+            self._conn.commit()
+        return self._conn
+
+    @staticmethod
+    def _build_slim_month(store: BhavcopyStore, m_dates: List[str]) -> Dict[str, Dict[str, tuple]]:
+        raw_month: Dict[str, Dict[str, tuple]] = {}
+        for d in m_dates:
+            day_map = store.get_day_loaded(d)
+            d_slim: Dict[str, tuple] = {}
+            for sym, sd in day_map.items():
+                if not sd.options_by_expiry:
+                    continue
+                exps = sorted(e for e in sd.options_by_expiry if e >= d)
+                if not exps:
+                    continue
+                # Keep last expiry of each future YYYY-MM (exact match for pick_monthly_expiry)
+                last_per_ym: Dict[str, str] = {}
+                for e in exps:
+                    last_per_ym[e[:7]] = e
+                keep_exps: Dict[str, dict] = {}
+                for e in last_per_ym.values():
+                    opts = sd.options_by_expiry[e]
+                    keep_exps[e] = {
+                        k: (r.open, r.high, r.low, r.close, r.lot_size)
+                        for k, r in opts.items()
+                    }
+                if keep_exps:
+                    d_slim[sym] = (sd.underlying_close, sd.lot_size, keep_exps)
+            raw_month[d] = d_slim
+        return raw_month
+
+    @staticmethod
+    def _wrap_month(raw_month: Dict[str, Dict[str, tuple]], filter_syms: Optional[Set[str]] = None) -> Dict[str, Dict[str, _SlimDay]]:
+        if filter_syms is None:
+            return {
+                d: {sym: _SlimDay(tup[0], tup[1], tup[2]) for sym, tup in dmap.items()}
+                for d, dmap in raw_month.items()
+            }
+        return {
+            d: {sym: _SlimDay(tup[0], tup[1], tup[2]) for sym, tup in dmap.items() if sym in filter_syms}
+            for d, dmap in raw_month.items()
+        }
+
+    def get_month(
+        self,
+        store: BhavcopyStore,
+        ym: str,
+        m_dates: List[str],
+        filter_syms: Optional[Set[str]] = None,
+        filter_key: str = "ALL",
+    ) -> Dict[str, Dict[str, _SlimDay]]:
+        if not m_dates:
+            return {}
+        root_path = store.index.root_path if store.index else ""
+        sig = _month_sig(store, m_dates)
+
+        if filter_syms is not None:
+            fkey = (f"{root_path}|{ym}", sig, filter_key)
+            with self._lock:
+                hit = self._filtered_ram.get(fkey)
+                if hit is not None:
+                    self._filtered_ram.move_to_end(fkey)
+                    return hit
+
+        full_key = (f"{root_path}|{ym}", sig)
+        with self._lock:
+            raw_month = self._full_ram.get(full_key)
+            if raw_month is not None:
+                self._full_ram.move_to_end(full_key)
+
+        if raw_month is None:
+            sql_key = f"v2t|{root_path}|{ym}"
+            blob = None
+            with self._lock:
+                conn = self._get_conn()
+                row = conn.execute(
+                    "SELECT month_sig, payload FROM cached_v2_months WHERE cache_key = ?",
+                    (sql_key,),
+                ).fetchone()
+                if row and row[0] == sig:
+                    blob = row[1]
+
+            if blob is not None:
+                try:
+                    raw_month = pickle.loads(zlib.decompress(blob))
+                except Exception:
+                    raw_month = None
+
+            if raw_month is None:
+                raw_month = self._build_slim_month(store, m_dates)
+                comp = zlib.compress(pickle.dumps(raw_month, protocol=pickle.HIGHEST_PROTOCOL), level=1)
+                with self._lock:
+                    conn = self._get_conn()
+                    conn.execute(
+                        """
+                        INSERT INTO cached_v2_months (cache_key, month_sig, payload)
+                        VALUES (?, ?, ?)
+                        ON CONFLICT(cache_key) DO UPDATE SET
+                            month_sig = excluded.month_sig,
+                            payload = excluded.payload
+                        """,
+                        (sql_key, sig, comp),
+                    )
+                    conn.commit()
+
+            with self._lock:
+                self._full_ram[full_key] = raw_month
+                self._full_ram.move_to_end(full_key)
+                while len(self._full_ram) > self._max_full:
+                    self._full_ram.popitem(last=False)
+
+        wrapped = self._wrap_month(raw_month, filter_syms=filter_syms)
+        if filter_syms is not None:
+            with self._lock:
+                self._filtered_ram[fkey] = wrapped
+                self._filtered_ram.move_to_end(fkey)
+                while len(self._filtered_ram) > self._max_filtered:
+                    self._filtered_ram.popitem(last=False)
+        return wrapped
+
+
+def _get_v2_cache(store: BhavcopyStore) -> _V2MonthCache:
+    vc = getattr(store, "_v2_month_cache", None)
+    if vc is None or vc.db_path != os.path.abspath(store.cache.db_path):
+        vc = _V2MonthCache(store.cache.db_path)
+        setattr(store, "_v2_month_cache", vc)
+    return vc
 
 
 STRATEGY_PRESETS = [
@@ -140,17 +363,22 @@ def _resolve_entry_dates_v2(
     dte_target: int = 7,
     entry_day: int = 1,
     entry_date: Optional[str] = None,
+    all_dates: Optional[List[str]] = None,
+    dates_by_month: Optional[Dict[str, List[str]]] = None,
+    day_getter: Optional[Callable[[str, str], object]] = None,
 ) -> List[Tuple[str, str]]:
     """Return list of (entry_dt, monthly_expiry_dt) pairs across the selected range."""
-    all_dates = sorted(store.index.files_by_date.keys()) if store.index else []
+    if all_dates is None:
+        all_dates = sorted(store.index.files_by_date.keys()) if store.index else []
     if not all_dates:
         return []
+    get_day = day_getter if day_getter is not None else store.get_symbol_day
 
     if entry_timing == "exact_date" and entry_date:
         dt = next((d for d in all_dates if d >= entry_date), None)
         if not dt:
             return []
-        d0 = store.get_symbol_day(dt, symbol)
+        d0 = get_day(dt, symbol)
         if not d0 or not d0.options_by_expiry:
             return []
         exp = pick_monthly_expiry(dt, list(d0.options_by_expiry.keys()))
@@ -166,22 +394,22 @@ def _resolve_entry_dates_v2(
     pairs: List[Tuple[str, str]] = []
 
     for ym in selected_months:
-        m_dates = [d for d in all_dates if d[:7] == ym]
+        m_dates = dates_by_month.get(ym, []) if dates_by_month is not None else [d for d in all_dates if d[:7] == ym]
         if not m_dates:
             continue
 
         if entry_timing == "dte":
-            probe = store.get_symbol_day(m_dates[0], symbol)
+            probe = get_day(m_dates[0], symbol)
             if not probe or not probe.options_by_expiry:
                 continue
             exp = pick_monthly_expiry(m_dates[0], list(probe.options_by_expiry.keys()))
             if not exp:
                 continue
-            up_to_exp = [d for d in all_dates if d <= exp]
+            end_i = bisect_right(all_dates, exp)
             n_dte = max(1, min(20, int(dte_target or 7)))
-            if len(up_to_exp) <= n_dte:
+            if end_i <= n_dte:
                 continue
-            dt = up_to_exp[-(n_dte + 1)]
+            dt = all_dates[end_i - (n_dte + 1)]
             if dt[:7] != ym:
                 dt = m_dates[0]
             if dt < exp:
@@ -191,7 +419,7 @@ def _resolve_entry_dates_v2(
             dt = next((d for d in m_dates if d >= f"{ym}-{day_num:02d}"), None)
             if not dt:
                 continue
-            d0 = store.get_symbol_day(dt, symbol)
+            d0 = get_day(dt, symbol)
             if not d0 or not d0.options_by_expiry:
                 continue
             exp = pick_monthly_expiry(dt, list(d0.options_by_expiry.keys()))
@@ -224,6 +452,12 @@ def _compute_sl_setup_v2(ce_entry: float, pe_entry: float, sl_mult: float, side:
     }
 
 
+def _ohlc_lot(q):
+    if type(q) is tuple:
+        return q[0], q[1], q[2], q[3], q[4]
+    return q.open, q.high, q.low, q.close, q.lot_size
+
+
 def _run_single_trade_v2(
     store: BhavcopyStore,
     symbol: str,
@@ -241,13 +475,15 @@ def _run_single_trade_v2(
     profit_target_pct: float,
     move_to_cost: bool,
     exit_before_dte: int = 0,
+    day_getter: Optional[Callable[[str, str], object]] = None,
 ) -> Optional[Dict[str, object]]:
     is_long = side == "long"
-    d0 = store.get_symbol_day(entry_dt, symbol)
+    get_day = day_getter if day_getter is not None else store.get_symbol_day
+    d0 = get_day(entry_dt, symbol)
     if not d0 or expiry not in d0.options_by_expiry:
         return None
     opts0 = d0.options_by_expiry[expiry]
-    atm_pick = _select_atm_strike(opts0, d0.underlying_close)
+    atm_pick = _select_atm_v2(opts0, d0.underlying_close)
     if not atm_pick:
         return None
 
@@ -259,7 +495,11 @@ def _run_single_trade_v2(
     pe_idx = max(0, atm_idx - max(0, otm_steps))
     ce_k, pe_k = strikes[ce_idx], strikes[pe_idx]
     ce0, pe0 = opts0.get((ce_k, "CE")), opts0.get((pe_k, "PE"))
-    if not ce0 or not pe0 or ce0.close <= 0 or pe0.close <= 0:
+    if not ce0 or not pe0:
+        return None
+    _, _, _, ce_e, ce0_lot = _ohlc_lot(ce0)
+    _, _, _, pe_e, _ = _ohlc_lot(pe0)
+    if ce_e <= 0 or pe_e <= 0:
         return None
 
     w_ce_k = w_pe_k = None
@@ -268,13 +508,15 @@ def _run_single_trade_v2(
         w_ce_k = strikes[min(len(strikes) - 1, ce_idx + wing_steps)]
         w_pe_k = strikes[max(0, pe_idx - wing_steps)]
         wc0, wp0 = opts0.get((w_ce_k, "CE")), opts0.get((w_pe_k, "PE"))
-        if not wc0 or not wp0 or wc0.close <= 0 or wp0.close <= 0:
+        if not wc0 or not wp0:
             return None
-        w_ce_e, w_pe_e = wc0.close, wp0.close
+        _, _, _, w_ce_e, _ = _ohlc_lot(wc0)
+        _, _, _, w_pe_e, _ = _ohlc_lot(wp0)
+        if w_ce_e <= 0 or w_pe_e <= 0:
+            return None
 
-    lot_size = ce0.lot_size or d0.lot_size or 1
+    lot_size = ce0_lot or d0.lot_size or 1
     qty = lots * lot_size
-    ce_e, pe_e = ce0.close, pe0.close
     sl_setup = _compute_sl_setup_v2(ce_e, pe_e, sl_mult, side)
     ce_sl = sl_setup["x_sl"] if sl_setup["x_leg"] == "CE" else sl_setup["y_sl"]
     pe_sl = sl_setup["x_sl"] if sl_setup["x_leg"] == "PE" else sl_setup["y_sl"]
@@ -289,11 +531,13 @@ def _run_single_trade_v2(
     exit_reason = "Monthly Expiry" if entry_dt == expiry else "No Follow-up Data"
     entry_base = (ce_e + pe_e) if is_long else ((ce_e + pe_e) - (w_ce_e + w_pe_e))
 
-    hold_dates = [d for d in all_dates if entry_dt < d <= expiry]
+    start_i = bisect_right(all_dates, entry_dt)
+    end_i = bisect_right(all_dates, expiry)
+    hold_dates = all_dates[start_i:end_i]
     if exit_before_dte > 0 and len(hold_dates) > exit_before_dte:
         hold_dates = hold_dates[:-exit_before_dte]
     for cur_dt in hold_dates:
-        cur = store.get_symbol_day(cur_dt, symbol)
+        cur = get_day(cur_dt, symbol)
         if not cur:
             continue
         copts = cur.options_by_expiry.get(expiry, {})
@@ -301,28 +545,31 @@ def _run_single_trade_v2(
         if not cr or not pr:
             continue
 
+        cr_o, cr_h, cr_l, cr_c, _ = _ohlc_lot(cr)
+        pr_o, pr_h, pr_l, pr_c, _ = _ohlc_lot(pr)
+
         exit_dt = cur_dt
         spot_exit = cur.underlying_close
 
         if w_ce_k is not None:
             wcr, wpr = copts.get((w_ce_k, "CE")), copts.get((w_pe_k, "PE"))
             if wcr:
-                w_ce_x = wcr.close
+                w_ce_x = wcr[3] if type(wcr) is tuple else wcr.close
             if wpr:
-                w_pe_x = wpr.close
+                w_pe_x = wpr[3] if type(wpr) is tuple else wpr.close
 
         if use_sl:
             if sl_mode == "per_leg":
                 if is_long:
                     if ce_open:
-                        if 0 < cr.open <= ce_sl:
-                            ce_x = round(cr.open, 2); ce_exit_dt = cur_dt; ce_sl_hit = True; ce_open = False
-                        elif 0 < cr.low <= ce_sl:
+                        if 0 < cr_o <= ce_sl:
+                            ce_x = round(cr_o, 2); ce_exit_dt = cur_dt; ce_sl_hit = True; ce_open = False
+                        elif 0 < cr_l <= ce_sl:
                             ce_x = round(ce_sl, 2); ce_exit_dt = cur_dt; ce_sl_hit = True; ce_open = False
                     if pe_open:
-                        if 0 < pr.open <= pe_sl:
-                            pe_x = round(pr.open, 2); pe_exit_dt = cur_dt; pe_sl_hit = True; pe_open = False
-                        elif 0 < pr.low <= pe_sl:
+                        if 0 < pr_o <= pe_sl:
+                            pe_x = round(pr_o, 2); pe_exit_dt = cur_dt; pe_sl_hit = True; pe_open = False
+                        elif 0 < pr_l <= pe_sl:
                             pe_x = round(pe_sl, 2); pe_exit_dt = cur_dt; pe_sl_hit = True; pe_open = False
                     if move_to_cost:
                         if not ce_open and pe_open:
@@ -331,14 +578,14 @@ def _run_single_trade_v2(
                             ce_sl = max(ce_sl, ce_e)
                 else:
                     if ce_open:
-                        if cr.open >= ce_sl > 0:
-                            ce_x = round(cr.open, 2); ce_exit_dt = cur_dt; ce_sl_hit = True; ce_open = False
-                        elif cr.high >= ce_sl:
+                        if cr_o >= ce_sl > 0:
+                            ce_x = round(cr_o, 2); ce_exit_dt = cur_dt; ce_sl_hit = True; ce_open = False
+                        elif cr_h >= ce_sl:
                             ce_x = round(ce_sl, 2); ce_exit_dt = cur_dt; ce_sl_hit = True; ce_open = False
                     if pe_open:
-                        if pr.open >= pe_sl > 0:
-                            pe_x = round(pr.open, 2); pe_exit_dt = cur_dt; pe_sl_hit = True; pe_open = False
-                        elif pr.high >= pe_sl:
+                        if pr_o >= pe_sl > 0:
+                            pe_x = round(pr_o, 2); pe_exit_dt = cur_dt; pe_sl_hit = True; pe_open = False
+                        elif pr_h >= pe_sl:
                             pe_x = round(pe_sl, 2); pe_exit_dt = cur_dt; pe_sl_hit = True; pe_open = False
                     if move_to_cost:
                         if not ce_open and pe_open:
@@ -352,21 +599,24 @@ def _run_single_trade_v2(
 
             elif sl_mode == "x_leg_only":
                 x_is_ce = sl_setup["x_leg"] == "CE"
-                xr, pr_other = (cr, pr) if x_is_ce else (pr, cr)
+                if x_is_ce:
+                    xr_o, xr_h, xr_l, other_c = cr_o, cr_h, cr_l, pr_c
+                else:
+                    xr_o, xr_h, xr_l, other_c = pr_o, pr_h, pr_l, cr_c
                 xsl = sl_setup["x_sl"]
                 hit_x = False
                 if is_long:
-                    if 0 < xr.open <= xsl:
-                        x_ex = round(xr.open, 2); hit_x = True
-                    elif 0 < xr.low <= xsl:
+                    if 0 < xr_o <= xsl:
+                        x_ex = round(xr_o, 2); hit_x = True
+                    elif 0 < xr_l <= xsl:
                         x_ex = round(xsl, 2); hit_x = True
                 else:
-                    if xr.open >= xsl > 0:
-                        x_ex = round(xr.open, 2); hit_x = True
-                    elif xr.high >= xsl:
+                    if xr_o >= xsl > 0:
+                        x_ex = round(xr_o, 2); hit_x = True
+                    elif xr_h >= xsl:
                         x_ex = round(xsl, 2); hit_x = True
                 if hit_x:
-                    y_ex = round(pr_other.close, 2)
+                    y_ex = round(other_c, 2)
                     if x_is_ce:
                         ce_x, pe_x = x_ex, y_ex; ce_sl_hit = True
                     else:
@@ -378,33 +628,33 @@ def _run_single_trade_v2(
 
             else:
                 comb_sl = sl_setup["combined_sl"]
-                open_sum = (cr.open + pr.open) if (cr.open > 0 and pr.open > 0) else 0.0
-                close_sum = cr.close + pr.close
+                open_sum = (cr_o + pr_o) if (cr_o > 0 and pr_o > 0) else 0.0
+                close_sum = cr_c + pr_c
                 if is_long:
-                    best_low_proxy = min(cr.low + pr.high, cr.high + pr.low)
+                    best_low_proxy = min(cr_l + pr_h, cr_h + pr_l)
                     if 0 < open_sum <= comb_sl:
-                        ce_x, pe_x = round(cr.open, 2), round(pr.open, 2)
+                        ce_x, pe_x = round(cr_o, 2), round(pr_o, 2)
                         ce_exit_dt = pe_exit_dt = cur_dt; ce_open = pe_open = False
                         exit_reason = "Combined SL (Gap)"
                         break
                     if close_sum <= comb_sl or (0 < best_low_proxy <= comb_sl):
-                        bce = cr.close if close_sum <= comb_sl else cr.low
-                        bpe = pr.close if close_sum <= comb_sl else pr.high
+                        bce = cr_c if close_sum <= comb_sl else cr_l
+                        bpe = pr_c if close_sum <= comb_sl else pr_h
                         scale = comb_sl / max(bce + bpe, 1e-6)
                         ce_x, pe_x = round(bce * scale, 2), round(bpe * scale, 2)
                         ce_exit_dt = pe_exit_dt = cur_dt; ce_open = pe_open = False
                         exit_reason = "Combined SL"
                         break
                 else:
-                    worst_proxy = max(cr.high + pr.low, cr.low + pr.high)
+                    worst_proxy = max(cr_h + pr_l, cr_l + pr_h)
                     if open_sum >= comb_sl:
-                        ce_x, pe_x = round(cr.open, 2), round(pr.open, 2)
+                        ce_x, pe_x = round(cr_o, 2), round(pr_o, 2)
                         ce_exit_dt = pe_exit_dt = cur_dt; ce_open = pe_open = False
                         exit_reason = "Combined SL (Gap)"
                         break
                     if close_sum >= comb_sl or worst_proxy >= comb_sl:
-                        bce = cr.close if close_sum >= comb_sl else cr.high
-                        bpe = pr.close if close_sum >= comb_sl else pr.low
+                        bce = cr_c if close_sum >= comb_sl else cr_h
+                        bpe = pr_c if close_sum >= comb_sl else pr_l
                         scale = comb_sl / max(bce + bpe, 1e-6)
                         ce_x, pe_x = round(bce * scale, 2), round(bpe * scale, 2)
                         ce_exit_dt = pe_exit_dt = cur_dt; ce_open = pe_open = False
@@ -412,9 +662,9 @@ def _run_single_trade_v2(
                         break
 
         if ce_open:
-            ce_x = round(cr.close, 2); ce_exit_dt = cur_dt
+            ce_x = round(cr_c, 2); ce_exit_dt = cur_dt
         if pe_open:
-            pe_x = round(pr.close, 2); pe_exit_dt = cur_dt
+            pe_x = round(pr_c, 2); pe_exit_dt = cur_dt
 
         if profit_target_pct > 0 and entry_base > 0:
             if is_long:
@@ -535,28 +785,59 @@ def run_v2_backtest(
     exit_before_dte: int = 0,
     include_iv_metrics: bool = False,
     iv_cache: Optional[Dict[Tuple[str, str], Optional[float]]] = None,
+    progress_callback: Optional[Callable[[int, int, str], None]] = None,
+    _all_dates: Optional[List[str]] = None,
+    _dates_by_month: Optional[Dict[str, List[str]]] = None,
+    _day_getter: Optional[Callable[[str, str], object]] = None,
 ) -> Dict[str, object]:
     """Run V2 strategy backtest for a single symbol."""
     lots = max(1, int(lots or 1))
     side = "long" if str(side).lower() == "long" else "short"
-    all_dates = sorted(store.index.files_by_date.keys()) if store.index else []
+    all_dates = _all_dates if _all_dates is not None else (sorted(store.index.files_by_date.keys()) if store.index else [])
+    if _dates_by_month is None:
+        _dates_by_month = {}
+        for d in all_dates:
+            _dates_by_month.setdefault(d[:7], []).append(d)
+
+    if _day_getter is None:
+        v2_cache = _get_v2_cache(store)
+        sym_set = {symbol}
+        month_cache_local: Dict[str, Dict[str, Dict[str, _SlimDay]]] = {}
+
+        def _single_getter(dt: str, sym: str):
+            ym = dt[:7]
+            mmap = month_cache_local.get(ym)
+            if mmap is None:
+                m_dates = _dates_by_month.get(ym, [])
+                mmap = v2_cache.get_month(store, ym, m_dates, filter_syms=sym_set, filter_key=f"single:{symbol}")
+                month_cache_local[ym] = mmap
+            return mmap.get(dt, {}).get(sym)
+
+        day_getter = _single_getter
+    else:
+        day_getter = _day_getter
+
     pairs = _resolve_entry_dates_v2(
         store, symbol, from_month, to_month,
         entry_timing=entry_timing, dte_target=dte_target,
         entry_day=entry_day, entry_date=entry_date,
+        all_dates=all_dates, dates_by_month=_dates_by_month, day_getter=day_getter,
     )
     if not pairs:
         return {"error": "No valid entry dates found for the selected parameters.", "trades": [], "summary": {}, "is_batch": False}
 
     local_iv_cache = iv_cache if iv_cache is not None else {}
     trades: List[Dict[str, object]] = []
-    for entry_dt, expiry in pairs:
+    n_pairs = len(pairs)
+    for idx_p, (entry_dt, expiry) in enumerate(pairs):
+        if progress_callback is not None:
+            progress_callback(idx_p, n_pairs, f"{symbol} · {entry_dt}")
         t = _run_single_trade_v2(
             store, symbol, entry_dt, expiry, all_dates,
             side=side, lots=lots, sl_mult=sl_mult, use_sl=use_sl, sl_mode=sl_mode,
             otm_steps=otm_steps, wing_steps=wing_steps,
             profit_target_pct=profit_target_pct, move_to_cost=move_to_cost,
-            exit_before_dte=exit_before_dte,
+            exit_before_dte=exit_before_dte, day_getter=day_getter,
         )
         if t is not None:
             t["side"] = side
@@ -568,6 +849,9 @@ def run_v2_backtest(
                 t["iv_hv"] = metrics["iv_hv"]
                 t["trend_10d"] = metrics["trend_10d"]
             trades.append(t)
+
+    if progress_callback is not None:
+        progress_callback(n_pairs, n_pairs, f"{symbol} · Complete")
 
     summary = _summarize_single(trades, symbol, from_month, to_month, lots, sl_mult, sl_mode)
     summary["side"] = side
@@ -640,6 +924,7 @@ def run_v2_batch_backtest(
     scope: str,
     from_month: str,
     to_month: str,
+    progress_callback: Optional[Callable[[int, int, str], None]] = None,
     **kwargs,
 ) -> Dict[str, object]:
     """Run V2 strategy backtest across NIFTY 50 or all F&O stocks."""
@@ -673,13 +958,62 @@ def run_v2_batch_backtest(
     trades_by_sym: Dict[str, List[Dict[str, object]]] = {str(s["symbol"]): [] for s in targets}
     group_by_sym = {str(s["symbol"]): s["group"] for s in targets}
 
-    # Outer loop by month so all stocks in a month reuse the bounded 24-day LRU RAM cache
-    for fm, tm in month_slices:
-        for sym_info in targets:
+    all_dates = sorted(store.index.files_by_date.keys())
+    dates_by_month: Dict[str, List[str]] = {}
+    for d in all_dates:
+        dates_by_month.setdefault(d[:7], []).append(d)
+
+    v2_cache = _get_v2_cache(store)
+    target_set = {str(s["symbol"]) for s in targets}
+    filter_syms = target_set if scope == "nifty50" else None
+    filter_key = "nifty50" if scope == "nifty50" else "ALL"
+    month_cache_local: Dict[str, Dict[str, Dict[str, _SlimDay]]] = {}
+
+    def _batch_getter(dt: str, sym: str):
+        ym = dt[:7]
+        mmap = month_cache_local.get(ym)
+        if mmap is None:
+            m_dates = dates_by_month.get(ym, [])
+            mmap = v2_cache.get_month(store, ym, m_dates, filter_syms=filter_syms, filter_key=filter_key)
+            month_cache_local[ym] = mmap
+        return mmap.get(dt, {}).get(sym)
+
+    shared_iv_cache: Dict[Tuple[str, str], Optional[float]] = {}
+    n_slices = len(month_slices)
+    n_targets = len(targets)
+    total_units = max(1, n_slices * n_targets)
+
+    # Outer loop by month: preload month once (slim cache) and stream progress
+    for m_idx, (fm, tm) in enumerate(month_slices):
+        if progress_callback is not None:
+            progress_callback(m_idx * n_targets, total_units, f"Loading {fm} ({m_idx + 1}/{n_slices})...")
+        if fm == tm:
+            m_dates = dates_by_month.get(fm, [])
+            if m_dates:
+                month_cache_local[fm] = v2_cache.get_month(
+                    store, fm, m_dates, filter_syms=filter_syms, filter_key=filter_key
+                )
+        for s_idx, sym_info in enumerate(targets):
             sym = str(sym_info["symbol"])
-            res = run_v2_backtest(store, sym, fm, tm, **kwargs)
+            res = run_v2_backtest(
+                store, sym, fm, tm,
+                iv_cache=shared_iv_cache,
+                _all_dates=all_dates,
+                _dates_by_month=dates_by_month,
+                _day_getter=_batch_getter,
+                **kwargs,
+            )
             if res.get("trades"):
                 trades_by_sym[sym].extend(res["trades"])
+            if progress_callback is not None and (s_idx % 5 == 0 or s_idx == n_targets - 1):
+                progress_callback(
+                    m_idx * n_targets + s_idx + 1,
+                    total_units,
+                    f"{fm} ({m_idx + 1}/{n_slices}) · {sym}",
+                )
+        # Keep memory bounded if running all_stocks across many months
+        if filter_syms is None and len(month_cache_local) > 6:
+            month_cache_local.clear()
 
     stock_rows: List[Dict[str, object]] = []
     agg_c = {k: 0.0 for k in ("brokerage", "stt", "exchange_txn", "ipft", "sebi_charges", "stamp_duty", "gst", "total")}

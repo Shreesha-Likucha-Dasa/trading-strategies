@@ -204,6 +204,17 @@
       </div>
     </section>
 
+    <div class="card progress-card hidden" id="progressCard">
+      <div class="progress-head">
+        <span class="progress-title" id="progressTitle">Running backtest...</span>
+        <span class="progress-pct" id="progressPct">0% complete · 100% pending</span>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill" id="progressFill" style="width: 0%"></div>
+      </div>
+      <div class="progress-sub" id="progressSub">Preparing Bhavcopy data...</div>
+    </div>
+
     <div class="alert hidden" id="errorBanner"></div>
 
     <div class="card idle-hint" id="idleHint">

@@ -331,12 +331,24 @@ function bindEvents() {
 function showError(msg) { el("errorBanner").textContent = msg; el("errorBanner").classList.remove("hidden"); }
 function hideError() { el("errorBanner").classList.add("hidden"); }
 
+function updateProgressUI(pct, msg) {
+  const clamped = Math.max(0, Math.min(100, Math.round(Number(pct || 0))));
+  const pending = 100 - clamped;
+  el("progressCard").classList.remove("hidden");
+  el("progressTitle").textContent = state.scope === "single" ? `Running ${state.selectedSymbol}...` : "Running Batch Backtest...";
+  el("progressPct").textContent = `${clamped}% complete · ${pending}% pending`;
+  el("progressFill").style.width = `${clamped}%`;
+  el("progressSub").textContent = msg || "Processing...";
+  el("runBtn").textContent = `${clamped}%`;
+}
+
 async function runBacktest() {
   hideError();
   updateActiveNote();
   const btn = el("runBtn");
   btn.disabled = true;
-  btn.textContent = state.scope === "single" ? "Running..." : "Running All...";
+  btn.textContent = "0%";
+  updateProgressUI(0, "Starting...");
 
   try {
     const timing = el("entryTimingSelect").value;
@@ -361,14 +373,34 @@ async function runBacktest() {
       exit_before_dte: parseInt(el("exitBeforeDteSelect").value || "0", 10),
     };
 
-    const res = await fetch("/api/backtest", {
+    const startRes = await fetch("/api/backtest_start", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
-    const data = await res.json();
-    if (!res.ok || data.error) {
-      showError(data.error || "Backtest failed.");
+    let job = await startRes.json();
+    if (!startRes.ok || job.status === "error" || job.error) {
+      showError(job.error || "Backtest failed.");
+      el("resultsArea").classList.add("hidden");
+      return;
+    }
+
+    while (job.status === "running") {
+      updateProgressUI(job.pct, job.message);
+      await new Promise((r) => setTimeout(r, 200));
+      const stRes = await fetch(`/api/backtest_status?job_id=${encodeURIComponent(job.job_id)}`);
+      job = await stRes.json();
+      if (!stRes.ok || job.status === "error" || job.error) {
+        showError(job.error || "Backtest failed.");
+        el("resultsArea").classList.add("hidden");
+        return;
+      }
+    }
+
+    updateProgressUI(100, "Complete");
+    const data = job.result || job;
+    if (data.error) {
+      showError(data.error);
       el("resultsArea").classList.add("hidden");
       return;
     }
@@ -377,6 +409,7 @@ async function runBacktest() {
   } catch (err) {
     showError("Request failed: " + err.message);
   } finally {
+    el("progressCard").classList.add("hidden");
     btn.disabled = false;
     btn.textContent = "Run";
   }
