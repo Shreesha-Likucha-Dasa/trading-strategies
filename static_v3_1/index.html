@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Straddle Strategy Lab V3.1 · Multi-Strategy Combiner</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="page">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">Δ3.1</div>
+        <div>
+          <h1>Straddle Strategy Lab V3.1</h1>
+          <p class="subtitle">V3 Phoenix Engine · Multi-Strategy Combiner &amp; Net Profit/Loss Dashboard</p>
+        </div>
+      </div>
+
+      <div class="source-wrap">
+        <div class="source-pill" id="sourceSummary">Loading Bhavcopy...</div>
+        <button type="button" class="btn-ghost" id="refreshDataBtn" title="Re-scan folder for newly downloaded Bhavcopy data">↻ Refresh</button>
+        <button type="button" class="btn-ghost" id="togglePathBtn">Change Folder</button>
+      </div>
+    </header>
+
+    <section class="path-drawer hidden" id="pathDrawer">
+      <form id="pathForm" class="path-form">
+        <label for="bhavPathInput">Bhavcopy Folder Path</label>
+        <input type="text" id="bhavPathInput" placeholder="e.g. nse_fo_bhavcopy/2026" autocomplete="off" />
+        <button type="submit" class="btn-secondary">Load Folder</button>
+        <button type="button" class="btn-ghost" id="cancelPathBtn">Cancel</button>
+      </form>
+      <div class="path-error hidden" id="pathError"></div>
+    </section>
+
+    <section class="card controls-card">
+      <form id="backtestForm" class="controls-grid v2-grid">
+        <div class="field field-symbol">
+          <label for="symbolInput">Stock / Scope <span class="label-hint combo-badge" id="symbolTag">Batch</span></label>
+          <div class="combo" id="symbolCombo">
+            <input
+              type="text"
+              id="symbolInput"
+              value="ALL NIFTY 50"
+              placeholder="Search NIFTY, stock, or All..."
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <div class="combo-menu hidden" id="symbolMenu"></div>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="presetSelect">Strategy Preset</label>
+          <select id="presetSelect"></select>
+        </div>
+
+        <div class="field">
+          <label for="fromMonth">From Month</label>
+          <select id="fromMonth"></select>
+        </div>
+
+        <div class="field">
+          <label for="toMonth">To Month</label>
+          <select id="toMonth"></select>
+        </div>
+
+        <div class="field field-lots">
+          <label for="lotsInput">Lots <span class="label-hint" id="lotSizeHint"></span></label>
+          <div class="stepper">
+            <button type="button" class="step-btn" id="lotsMinus" aria-label="Decrease lots">−</button>
+            <input type="number" id="lotsInput" value="1" min="1" max="500" />
+            <button type="button" class="step-btn" id="lotsPlus" aria-label="Increase lots">+</button>
+          </div>
+        </div>
+
+        <div class="field field-cta">
+          <button type="submit" class="btn-primary" id="runBtn">Run</button>
+        </div>
+      </form>
+
+      <div class="subbar">
+        <div class="pill-group">
+          <span class="pill-label">Side</span>
+          <div class="segmented" id="sideSegment">
+            <button type="button" class="seg-btn active" data-value="short">Short</button>
+            <button type="button" class="seg-btn" data-value="long">Long</button>
+          </div>
+        </div>
+
+        <div class="pill-group">
+          <span class="pill-label">Scope</span>
+          <div class="segmented" id="scopeSegment">
+            <button type="button" class="seg-btn" data-value="single">Single</button>
+            <button type="button" class="seg-btn active" data-value="nifty50">All NIFTY 50</button>
+            <button type="button" class="seg-btn" data-value="all_stocks">All F&amp;O</button>
+          </div>
+        </div>
+
+        <div class="pill-group">
+          <span class="pill-label" id="activeSummaryNote">Long · Day 1 · ATM</span>
+        </div>
+
+        <div class="subbar-actions">
+          <button type="button" class="btn-combine" id="combineAddBtn" title="Combine multiple strategies into one net result">+ Combine Strategy</button>
+          <button type="button" class="btn-ghost" id="toggleToppingsBtn">Customize Toppings ▾</button>
+        </div>
+      </div>
+
+      <!-- Multi-Strategy Basket Strip (shown when combining 2+ strategies) -->
+      <div class="basket-bar hidden" id="basketBar">
+        <div class="basket-chips" id="basketChips"></div>
+        <div class="basket-add-wrap">
+          <select id="addLegPresetSelect" class="basket-add-select" title="Pick a strategy template to add"></select>
+          <button type="button" class="btn-secondary" id="addLegBtn" style="height:32px;padding:0 12px;font-size:12px;">+ Add Leg</button>
+        </div>
+      </div>
+
+      <!-- Collapsible Toppings Drawer (edits whichever leg chip is active) -->
+      <div class="toppings-drawer hidden" id="toppingsDrawer">
+        <div class="editing-banner hidden" id="editingBanner">
+          <span id="editingBannerText">Editing Leg 1</span>
+          <span style="color:#3b82f6;">Each leg keeps its own independent timing, DTE, SL &amp; exit rules</span>
+        </div>
+
+        <div class="toppings-grid">
+          <div class="field hidden" id="legNameField">
+            <label for="legNameInput">Leg Label</label>
+            <input type="text" id="legNameInput" placeholder="Auto-generated if blank" />
+          </div>
+
+          <div class="field hidden" id="legMultField">
+            <label for="legLotsMultInput">Leg Lot Multiplier (×)</label>
+            <input type="number" id="legLotsMultInput" value="1" min="1" max="50" step="1" />
+          </div>
+
+          <div class="field">
+            <label for="entryTimingSelect">Entry Timing</label>
+            <select id="entryTimingSelect">
+              <option value="dte">N Trading Days Before Expiry (DTE)</option>
+              <option value="day_of_month">Day of Month</option>
+              <option value="exact_date">Exact Date</option>
+            </select>
+          </div>
+
+          <div class="field" id="dteField">
+            <label for="dteInput">DTE Target (Days Before Expiry)</label>
+            <input type="number" id="dteInput" value="7" min="1" max="20" />
+          </div>
+
+          <div class="field hidden" id="entryDayField">
+            <label for="entryDaySelect">Day of Month</label>
+            <select id="entryDaySelect"></select>
+          </div>
+
+          <div class="field hidden" id="exactDateField">
+            <label for="exactDateSelect">Exact Trading Date</label>
+            <select id="exactDateSelect"></select>
+          </div>
+
+          <div class="field">
+            <label for="otmStepsSelect">Strike Offset</label>
+            <select id="otmStepsSelect">
+              <option value="0">ATM Straddle (0)</option>
+              <option value="1">OTM +1 Strike Strangle</option>
+              <option value="2">OTM +2 Strikes Strangle</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="wingStepsSelect">Hedge Wings (Iron Fly/Condor)</label>
+            <select id="wingStepsSelect">
+              <option value="0">None (Naked Short)</option>
+              <option value="1">Wing ±1 Strike</option>
+              <option value="2">Wing ±2 Strikes</option>
+              <option value="3">Wing ±3 Strikes</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="slMultSelect">Stop Loss (SL)</label>
+            <select id="slMultSelect"></select>
+          </div>
+
+          <div class="field">
+            <label for="profitTargetSelect">Profit Target Lock</label>
+            <select id="profitTargetSelect">
+              <option value="0">Off (Hold to Expiry)</option>
+              <option value="15">15% of Credit</option>
+              <option value="20">20% of Credit</option>
+              <option value="25">25% of Credit</option>
+              <option value="30">30% of Credit</option>
+              <option value="35">35% of Credit</option>
+              <option value="40" selected>40% of Premium</option>
+              <option value="50">50% of Premium</option>
+              <option value="75">75% of Premium</option>
+              <option value="100">100% of Premium</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="useSlSelect">SL Active</label>
+            <select id="useSlSelect">
+              <option value="1" id="useSlYesOpt">Yes (X + k·Y)</option>
+              <option value="0">No SL</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="moveToCostSelect">Whipsaw Guard</label>
+            <select id="moveToCostSelect">
+              <option value="0">Off</option>
+              <option value="1">Move Other Leg SL to Cost</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="exitBeforeDteInput">Exit Before Expiry <span class="label-hint" id="exitBeforeDteHint">Hold Till Expiry</span></label>
+            <input type="number" id="exitBeforeDteInput" value="0" min="0" step="1" list="exitBeforeDteSuggestions" placeholder="0 = Expiry" />
+            <datalist id="exitBeforeDteSuggestions">
+              <option value="0">Hold Till Expiry</option>
+              <option value="1">1-DTE Early</option>
+              <option value="2">2-DTE Early</option>
+              <option value="3">3-DTE Early</option>
+              <option value="4">4-DTE Early (Theta Cut)</option>
+              <option value="5">5-DTE Early</option>
+              <option value="7">7-DTE Early</option>
+              <option value="10">10-DTE Early</option>
+            </datalist>
+          </div>
+        </div>
+
+        <div class="v3-drawer-sep">V3 Long Shield &amp; SL-Triggered Phoenix Recovery</div>
+        <div class="toppings-grid">
+          <div class="field">
+            <label for="mfeLockTrigSelect">MFE Breakeven Lock</label>
+            <select id="mfeLockTrigSelect">
+              <option value="0">Off</option>
+              <option value="35">Trigger at +35% MFE</option>
+              <option value="45" selected>Trigger at +45% MFE</option>
+              <option value="55">Trigger at +55% MFE</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="mfeLockFloorSelect">MFE Locked Floor %</label>
+            <select id="mfeLockFloorSelect">
+              <option value="2" selected>+2% Floor</option>
+              <option value="5">+5% Floor</option>
+              <option value="10">+10% Floor</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="combSlPctSelect">Early Combined MTM SL</label>
+            <select id="combSlPctSelect">
+              <option value="0" selected>Off (Per-Leg SL Only)</option>
+              <option value="18">-18% Combined MTM</option>
+              <option value="22">-22% Combined MTM</option>
+              <option value="25">-25% Combined MTM</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="slRecoveryRoundsSelect">Phoenix SL Recovery</label>
+            <select id="slRecoveryRoundsSelect">
+              <option value="0">Off (Pure V2 Long)</option>
+              <option value="1">1 Round (Same-Month Only)</option>
+              <option value="2">2 Rounds (1-Roll 7-DTE)</option>
+              <option value="4">4 Rounds (Phoenix-4)</option>
+              <option value="6" selected>6 Rounds (Phoenix-6)</option>
+              <option value="8">8 Rounds (Phoenix-8)</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="recTrendThreshSelect">Recovery 7D Trend Filter</label>
+            <select id="recTrendThreshSelect">
+              <option value="0">Off (Always Strangle)</option>
+              <option value="2.0">±2.0% Directional</option>
+              <option value="2.5" selected>±2.5% Directional (Index)</option>
+              <option value="3.0">±3.0% Directional (Stocks)</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="recCapSelect">Recovery Max Lot Cap</label>
+            <select id="recCapSelect">
+              <option value="2">Up to 2× Lots</option>
+              <option value="3">Up to 3× Lots</option>
+              <option value="4" selected>Up to 4× Lots</option>
+              <option value="5">Up to 5× Lots</option>
+            </select>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="card progress-card hidden" id="progressCard">
+      <div class="progress-head">
+        <span class="progress-title" id="progressTitle">Running backtest...</span>
+        <span class="progress-pct" id="progressPct">0% complete · 100% pending</span>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill" id="progressFill" style="width: 0%"></div>
+      </div>
+      <div class="progress-sub" id="progressSub">Preparing Bhavcopy data...</div>
+    </div>
+
+    <div class="alert hidden" id="errorBanner"></div>
+
+    <div class="card idle-hint" id="idleHint">
+      Choose your stock/scope, month range, lots, and strategy preset (or click <strong>+ Combine Strategy</strong> to stack multiple strategies), then click <strong>Run</strong>.
+    </div>
+
+    <main id="resultsArea" class="results hidden">
+      <section class="kpi-grid">
+        <div class="card kpi">
+          <div class="kpi-label" id="kpiNetLabel">Net P&amp;L (After Zerodha)</div>
+          <div class="kpi-value" id="kpiNetPnl">—</div>
+          <div class="kpi-sub" id="kpiGrossSub">—</div>
+          <div class="kpi-split" id="kpiProfitLossSplit"></div>
+        </div>
+
+        <div class="card kpi">
+          <div class="kpi-label" id="kpiWinLabel">Win Rate &amp; Trades</div>
+          <div class="kpi-value" id="kpiWinRate">—</div>
+          <div class="kpi-sub" id="kpiTradesSub">—</div>
+        </div>
+
+        <div class="card kpi">
+          <div class="kpi-label">Cost of Strategy</div>
+          <div class="kpi-value" id="kpiCharges">—</div>
+          <div class="kpi-sub" id="kpiMarginSub">—</div>
+        </div>
+
+        <div class="card kpi">
+          <div class="kpi-label" id="kpiDdLabel">Max Drawdown</div>
+          <div class="kpi-value" id="kpiDrawdown">—</div>
+          <div class="kpi-sub" id="kpiAvgSub">—</div>
+        </div>
+      </section>
+
+      <!-- Per-Leg vs Combined Comparison Strip (multi-strategy mode) -->
+      <section class="combo-strip hidden" id="comboCompareStrip"></section>
+
+      <section class="mid-grid">
+        <div class="card chart-card">
+          <div class="card-head">
+            <div>
+              <h2 id="chartTitle">Cumulative Net P&amp;L</h2>
+              <span class="card-meta" id="chartMeta"></span>
+            </div>
+            <div class="chart-legend hidden" id="chartLegend"></div>
+          </div>
+          <div class="chart-wrap" id="equityChartWrap"></div>
+        </div>
+
+        <div class="card cost-card">
+          <div class="card-head">
+            <h2>Zerodha Cost Breakdown</h2>
+            <span class="card-meta">NSE F&amp;O</span>
+          </div>
+          <dl class="cost-list" id="costBreakdownList"></dl>
+          <div class="margin-box" id="marginBox"></div>
+        </div>
+      </section>
+
+      <section class="card table-card hidden" id="singleTableCard">
+        <div class="card-head">
+          <div>
+            <h2 id="singleTableTitle">Trade Log</h2>
+            <span class="card-meta" id="tableMeta">Click any row for leg details</span>
+          </div>
+          <button type="button" class="btn-excel" id="exportSingleBtn" title="Download formatted Excel (.xlsx)">⬇ Export Excel</button>
+        </div>
+        <div class="table-scroll">
+          <table>
+            <thead id="tradeTableHead"></thead>
+            <tbody id="tradeTableBody"></tbody>
+            <tfoot id="tradeTableFoot"></tfoot>
+          </table>
+        </div>
+      </section>
+
+      <section class="card table-card" id="batchTableCard">
+        <div class="card-head">
+          <div>
+            <h2>All Stocks Results</h2>
+            <span class="card-meta" id="batchMeta">Click any stock row to view trades</span>
+          </div>
+          <div class="table-actions">
+            <input type="text" id="batchSearchInput" class="batch-search" placeholder="Filter stock..." autocomplete="off" />
+            <button type="button" class="btn-excel" id="exportBatchBtn" title="Download formatted Excel (.xlsx)">⬇ Export Excel</button>
+          </div>
+        </div>
+        <div class="table-scroll">
+          <table>
+            <thead id="batchTableHead"></thead>
+            <tbody id="batchTableBody"></tbody>
+            <tfoot id="batchTableFoot"></tfoot>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
