@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import OrderedDict
 import csv
 import io
+import math
 import os
 import re
 import zipfile
@@ -157,12 +158,85 @@ def _normalize_legacy_date(raw_dt: str) -> str:
     raw_dt = raw_dt.strip()
     if len(raw_dt) == 10 and raw_dt[4] == "-":
         return raw_dt
+    upper = raw_dt.upper()
     for fmt in ("%d-%b-%Y", "%d-%B-%Y", "%d/%m/%Y"):
         try:
-            return datetime.strptime(raw_dt.upper(), fmt.upper()).date().isoformat()
+            return datetime.strptime(upper, fmt).date().isoformat()
         except ValueError:
             continue
     return raw_dt
+
+
+def _resolve_lot_from_gcd_and_est(oi_gcd: int, est_lot: float) -> int:
+    """Resolve exact NSE lot size from OI/ChgInOI GCD and Futures value/contract estimate."""
+    if oi_gcd > 1 and est_lot > 0:
+        if oi_gcd >= est_lot:
+            ratio = round(oi_gcd / est_lot)
+            if ratio >= 1 and oi_gcd % ratio == 0 and abs((oi_gcd // ratio) - est_lot) / max(est_lot, 1.0) < 0.2:
+                return oi_gcd // ratio
+        else:
+            mult = max(1, round(est_lot / oi_gcd))
+            cand = oi_gcd * mult
+            if abs(cand - est_lot) / max(est_lot, 1.0) < 0.2:
+                return cand
+        return max(1, round(est_lot))
+    if oi_gcd > 1:
+        return oi_gcd
+    if est_lot > 0:
+        return max(1, round(est_lot))
+    return 1
+
+
+def derive_legacy_lot_sizes_from_file(filepath: str) -> Dict[str, int]:
+    """Derive per-symbol lot sizes from a legacy NSE F&O Bhavcopy file (lacking NewBrdLotQty)."""
+    handles = _open_bhav_csv(filepath)
+    oi_gcd: Dict[str, int] = {}
+    best_fut: Dict[str, Tuple[int, float]] = {}
+    try:
+        reader = handles[3]
+        header = next(reader, None)
+        if not header:
+            return {}
+        col = {h.strip(): i for i, h in enumerate(header)}
+        if "INSTRUMENT" not in col or "SYMBOL" not in col:
+            return {}
+        i_tp = col["INSTRUMENT"]
+        i_sym = col["SYMBOL"]
+        i_cls = col.get("CLOSE")
+        i_stl = col.get("SETTLE_PR")
+        i_cts = col.get("CONTRACTS")
+        i_val = col.get("VAL_INLAKH")
+        i_oi = col.get("OPEN_INT")
+        i_coi = col.get("CHG_IN_OI")
+
+        for row in reader:
+            tp = row[i_tp]
+            if tp not in ("FUTIDX", "FUTSTK", "OPTIDX", "OPTSTK"):
+                continue
+            sym = row[i_sym]
+            if i_oi is not None:
+                v = abs(_parse_int(row[i_oi]))
+                if v > 0:
+                    oi_gcd[sym] = math.gcd(oi_gcd.get(sym, 0), v)
+            if i_coi is not None:
+                v = abs(_parse_int(row[i_coi]))
+                if v > 0:
+                    oi_gcd[sym] = math.gcd(oi_gcd.get(sym, 0), v)
+            if tp in ("FUTIDX", "FUTSTK") and i_cts is not None and i_val is not None:
+                cts = _parse_int(row[i_cts])
+                val = _parse_float(row[i_val])
+                cls = _parse_float(row[i_cls]) if i_cls is not None else 0.0
+                stl = _parse_float(row[i_stl]) if i_stl is not None else 0.0
+                px = cls if cls > 0 else stl
+                if cts > 0 and val > 0 and px > 0 and (sym not in best_fut or cts > best_fut[sym][0]):
+                    best_fut[sym] = (cts, (val * 100000.0) / (cts * px))
+    finally:
+        _close_handles(handles)
+
+    return {
+        sym: _resolve_lot_from_gcd_and_est(oi_gcd.get(sym, 0), best_fut[sym][1] if sym in best_fut else 0.0)
+        for sym in (set(oi_gcd) | set(best_fut))
+    }
 
 
 class BhavcopyStore:
@@ -451,7 +525,15 @@ def parse_bhavcopy_day(trade_date: str, filepath: str) -> Dict[str, DaySymbolDat
             i_lw = col["LOW"]
             i_cls = col["CLOSE"]
             i_stl = col.get("SETTLE_PR", col["CLOSE"])
-            i_vol = col.get("CONTRACTS", col.get("OPEN_INT", ""))
+            i_cts = col.get("CONTRACTS")
+            i_val = col.get("VAL_INLAKH")
+            i_oi = col.get("OPEN_INT")
+            i_coi = col.get("CHG_IN_OI")
+            i_vol = i_cts if i_cts is not None else i_oi
+
+            oi_gcd: Dict[str, int] = {}
+            best_fut: Dict[str, Tuple[int, float]] = {}
+            pending_opts: Dict[str, List[Tuple[str, str, float, str, float, float, float, float, float, int]]] = {}
 
             for row in reader:
                 tp = row[i_tp]
@@ -461,6 +543,16 @@ def parse_bhavcopy_day(trade_date: str, filepath: str) -> Dict[str, DaySymbolDat
                 exp = _normalize_legacy_date(row[i_exp])
                 opn = _parse_float(row[i_opn])
                 cls = _parse_float(row[i_cls])
+                stl = _parse_float(row[i_stl])
+
+                if i_oi is not None:
+                    v = abs(_parse_int(row[i_oi]))
+                    if v > 0:
+                        oi_gcd[sym] = math.gcd(oi_gcd.get(sym, 0), v)
+                if i_coi is not None:
+                    v = abs(_parse_int(row[i_coi]))
+                    if v > 0:
+                        oi_gcd[sym] = math.gcd(oi_gcd.get(sym, 0), v)
 
                 sd = by_symbol.get(sym)
                 if sd is None:
@@ -478,11 +570,29 @@ def parse_bhavcopy_day(trade_date: str, filepath: str) -> Dict[str, DaySymbolDat
                     sd.futures_by_expiry[exp] = (opn, cls)
                     if sd.underlying_close <= 0 and cls > 0:
                         sd.underlying_close = cls
+                    if i_cts is not None and i_val is not None:
+                        cts = _parse_int(row[i_cts])
+                        val = _parse_float(row[i_val])
+                        px = cls if cls > 0 else stl
+                        if cts > 0 and val > 0 and px > 0 and (sym not in best_fut or cts > best_fut[sym][0]):
+                            best_fut[sym] = (cts, (val * 100000.0) / (cts * px))
                 else:
                     opt_tp = row[i_opt]
                     if opt_tp not in ("CE", "PE"):
                         continue
                     strike = _parse_float(row[i_strk])
+                    pending_opts.setdefault(sym, []).append((
+                        tp, exp, strike, opt_tp, opn,
+                        _parse_float(row[i_hgh]), _parse_float(row[i_lw]), cls, stl,
+                        _parse_int(row[i_vol]) if i_vol is not None else 0,
+                    ))
+
+            for sym, sd in by_symbol.items():
+                sym_lot = _resolve_lot_from_gcd_and_est(
+                    oi_gcd.get(sym, 0), best_fut[sym][1] if sym in best_fut else 0.0
+                )
+                sd.lot_size = sym_lot
+                for (tp, exp, strike, opt_tp, opn, hgh, lw, cls, stl, vol) in pending_opts.get(sym, ()):
                     opt_row = OptionRow(
                         symbol=sym,
                         inst_type=tp,
@@ -490,14 +600,14 @@ def parse_bhavcopy_day(trade_date: str, filepath: str) -> Dict[str, DaySymbolDat
                         strike=strike,
                         option_type=opt_tp,
                         open=opn,
-                        high=_parse_float(row[i_hgh]),
-                        low=_parse_float(row[i_lw]),
+                        high=hgh,
+                        low=lw,
                         close=cls,
                         prev_close=cls,
                         underlying=sd.underlying_close,
-                        settlement=_parse_float(row[i_stl]),
-                        volume=_parse_int(row[i_vol]) if i_vol else 0,
-                        lot_size=1,
+                        settlement=stl,
+                        volume=vol,
+                        lot_size=sym_lot,
                     )
                     exp_map = sd.options_by_expiry.get(exp)
                     if exp_map is None:

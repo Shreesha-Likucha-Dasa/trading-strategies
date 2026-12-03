@@ -28,7 +28,7 @@ from backtester_v3 import (
     _summarize_single,
     run_v3_backtest,
 )
-from bhavcopy_loader import BhavcopyStore
+from bhavcopy_loader import BhavcopyStore, derive_legacy_lot_sizes_from_file
 
 
 V3_1_SL_MULTIPLIERS = V3_SL_MULTIPLIERS
@@ -55,15 +55,21 @@ def _fast_norm_date(raw_dt: str) -> str:
 
 
 def _month_has_only_iso_expiries(raw_month: Dict[str, Dict[str, tuple]]) -> bool:
+    seen_real_lot = False
+    checked_syms = 0
     for dmap in raw_month.values():
         for tup in dmap.values():
+            if tup[1] and tup[1] > 1:
+                seen_real_lot = True
+            checked_syms += 1
             for exp in tup[2].keys():
                 if not (len(exp) == 10 and exp[4] == "-" and exp[7] == "-"):
                     return False
-            break
-        if dmap:
-            break
-    return True
+            if checked_syms >= 25 and seen_real_lot:
+                return True
+        if dmap and not seen_real_lot and checked_syms >= 10:
+            return False
+    return seen_real_lot or checked_syms == 0
 
 
 def _trim_heap() -> None:
@@ -122,12 +128,21 @@ class _LeanV31MonthCache:
     @staticmethod
     def _build_slim_month(store: BhavcopyStore, m_dates: List[str]) -> Dict[str, Dict[str, tuple]]:
         raw_month: Dict[str, Dict[str, tuple]] = {}
+        files_by_date = store.index.files_by_date if store.index else {}
         for d in m_dates:
             day_map = store.get_day_loaded(d)
+            # Upgrade any previously cached legacy DaySymbolData rows that hardcoded lot_size=1
+            legacy_lots: Optional[Dict[str, int]] = None
+            if day_map and not any(sd.lot_size > 1 for sd in day_map.values()):
+                fp = files_by_date.get(d)
+                if fp:
+                    legacy_lots = derive_legacy_lot_sizes_from_file(fp)
+
             d_slim: Dict[str, tuple] = {}
             for sym, sd in day_map.items():
                 if not sd.options_by_expiry:
                     continue
+                eff_lot = legacy_lots.get(sym, sd.lot_size) if legacy_lots else sd.lot_size
                 norm_by_exp: Dict[str, dict] = {}
                 for raw_e, opts in sd.options_by_expiry.items():
                     ne = _fast_norm_date(raw_e)
@@ -142,11 +157,11 @@ class _LeanV31MonthCache:
                 for e in last_per_ym.values():
                     opts = norm_by_exp[e]
                     keep_exps[e] = {
-                        k: (r.open, r.high, r.low, r.close, r.lot_size)
+                        k: (r.open, r.high, r.low, r.close, eff_lot if eff_lot > 1 else r.lot_size)
                         for k, r in opts.items()
                     }
                 if keep_exps:
-                    d_slim[sym] = (sd.underlying_close, sd.lot_size, keep_exps)
+                    d_slim[sym] = (sd.underlying_close, eff_lot, keep_exps)
             raw_month[d] = d_slim
             store._day_cache.clear()
         return raw_month
@@ -179,7 +194,7 @@ class _LeanV31MonthCache:
 
         # Fast path for single-symbol or NIFTY50 subset: avoid unpickling 200+ stocks (560MB)
         if filter_syms is not None:
-            sub_key = f"v31sub2|{root_path}|{filter_key}|{ym}"
+            sub_key = f"v31sub3|{root_path}|{filter_key}|{ym}"
             sub_blob = None
             with self._lock:
                 conn = self._get_conn()
@@ -197,7 +212,7 @@ class _LeanV31MonthCache:
                 except Exception:
                     del sub_blob
 
-        v31_key = f"v31m2|{root_path}|{ym}"
+        v31_key = f"v31m3|{root_path}|{ym}"
         sql_key = f"v2t|{root_path}|{ym}"
         blob = None
         from_v31 = False
@@ -270,7 +285,7 @@ class _LeanV31MonthCache:
                         month_sig = excluded.month_sig,
                         payload = excluded.payload
                     """,
-                    (f"v31sub2|{root_path}|{filter_key}|{ym}", sig, sub_comp),
+                    (f"v31sub3|{root_path}|{filter_key}|{ym}", sig, sub_comp),
                 )
                 conn.commit()
             del sub_comp
@@ -667,7 +682,6 @@ def _combine_symbol_trades(
     sorted_keys = sorted(cycles.keys())
     combined_trades: List[Dict[str, Any]] = []
     leg_run_pnls = [0.0 for _ in legs]
-    lot_size = 0
 
     for ym, exp in sorted_keys:
         bucket = cycles[(ym, exp)]
@@ -677,6 +691,7 @@ def _combine_symbol_trades(
         gross = 0.0
         net = 0.0
         sl_hits = 0
+        cycle_lot_size = 0
 
         for leg_idx, leg in enumerate(legs):
             tgroup = bucket.get(leg_idx) or []
@@ -684,8 +699,8 @@ def _combine_symbol_trades(
                 leg_cells.append(None)
                 continue
             all_cycle_trades.extend(tgroup)
-            if lot_size == 0:
-                lot_size = int(tgroup[0].get("lot_size") or 0)
+            if cycle_lot_size == 0:
+                cycle_lot_size = int(tgroup[0].get("lot_size") or 0)
 
             lg_gross = round(sum(float(x["gross_pnl"]) for x in tgroup), 2)
             lg_net = round(sum(float(x["net_pnl"]) for x in tgroup), 2)
@@ -745,8 +760,8 @@ def _combine_symbol_trades(
             "expiry": exp,
             "entry_date": entry_dt,
             "exit_date": exit_dt,
-            "lot_size": lot_size,
-            "qty": lot_size * base_lots if lot_size else 0,
+            "lot_size": cycle_lot_size,
+            "qty": cycle_lot_size * base_lots if cycle_lot_size else 0,
             "lots": base_lots,
             "gross_pnl": round(gross, 2),
             "charges": charges_clean,
@@ -832,6 +847,7 @@ def _combine_symbol_trades(
             **l_pl,
         })
 
+    lot_size = int(combined_trades[-1].get("lot_size") or 0)
     return {
         "is_batch": False,
         "is_combo": True,
