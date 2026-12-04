@@ -124,17 +124,23 @@ class AppStateV3_1:
             scope in ("nifty50", "all_stocks", "all")
             or symbol in ("ALL NIFTY 50", "ALL F&O STOCKS", "__NIFTY_50__", "__ALL_STOCKS__")
         )
-        effective_scope = (
-            scope
-            if scope in ("nifty50", "all_stocks", "all")
-            else ("nifty50" if ("NIFTY 50" in symbol or "NIFTY_50" in symbol) else ("all_stocks" if is_batch else "single"))
-        )
+        # If every leg explicitly chose a stock, treat as a cross-stock portfolio rather than batch-looping identical fixed legs
+        if norm_legs and all(bool(lg.get("symbol")) for lg in norm_legs):
+            is_batch = False
+            effective_scope = "single"
+            symbol = str(norm_legs[0]["symbol"])
+        else:
+            effective_scope = (
+                scope
+                if scope in ("nifty50", "all_stocks", "all")
+                else ("nifty50" if ("NIFTY 50" in symbol or "NIFTY_50" in symbol) else ("all_stocks" if is_batch else "single"))
+            )
 
         legs_sig = "|".join(leg_signature(lg) for lg in norm_legs)
         first = norm_legs[0]
         cache_params = {
-            "scope": f"v3_1c_{effective_scope}",
-            "symbol": f"v3_1c_{effective_scope}" if is_batch else f"v3_1c_{symbol}",
+            "scope": f"v3_1e_{effective_scope}",
+            "symbol": f"v3_1e_{effective_scope}" if is_batch else f"v3_1e_{symbol}",
             "from_month": from_month,
             "to_month": to_month,
             "entry_day": first["entry_day"],

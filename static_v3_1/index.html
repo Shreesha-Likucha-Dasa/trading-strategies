@@ -121,13 +121,21 @@
       <div class="toppings-drawer hidden" id="toppingsDrawer">
         <div class="editing-banner hidden" id="editingBanner">
           <span id="editingBannerText">Editing Leg 1</span>
-          <span style="color:#3b82f6;">Each leg keeps its own independent timing, DTE, SL &amp; exit rules</span>
+          <span style="color:#3b82f6;">Each leg can trade its own stock, timing, DTE, SL &amp; exit rules</span>
         </div>
 
         <div class="toppings-grid">
           <div class="field hidden" id="legNameField">
             <label for="legNameInput">Leg Label</label>
             <input type="text" id="legNameInput" placeholder="Auto-generated if blank" />
+          </div>
+
+          <div class="field hidden" id="legSymbolField">
+            <label for="legSymbolInput">Leg Stock <span class="label-hint combo-badge" id="legSymbolHint">Same as Main</span></label>
+            <div class="combo" id="legSymbolCombo">
+              <input type="text" id="legSymbolInput" placeholder="Same as Main (Inherit)" autocomplete="off" spellcheck="false" />
+              <div class="combo-menu hidden" id="legSymbolMenu"></div>
+            </div>
           </div>
 
           <div class="field hidden" id="legMultField">

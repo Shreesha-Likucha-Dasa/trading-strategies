@@ -56,6 +56,7 @@ function escapeHtml(str) {
 function defaultLegFromPreset(p) {
   return {
     name: p?.name || "",
+    symbol: p?.symbol || "",
     side: p?.side === "long" ? "long" : "short",
     lots_mult: Math.max(1, parseInt(p?.lots_mult || "1", 10) || 1),
     entry_timing: p?.entry_timing || "dte",
@@ -204,6 +205,8 @@ function loadLegIntoEditor(idx) {
   try {
     setSide(leg.side || "short", false);
     el("legNameInput").value = leg.name || "";
+    el("legSymbolInput").value = leg.symbol || "";
+    el("legSymbolHint").textContent = leg.symbol ? "Custom Stock" : "Same as Main";
     el("legLotsMultInput").value = String(leg.lots_mult || 1);
     el("entryTimingSelect").value = leg.entry_timing || "dte";
     el("dteInput").value = String(leg.dte_target != null ? leg.dte_target : 7);
@@ -238,9 +241,15 @@ function syncEditorToActiveLeg() {
   const leg = state.legs[state.activeLegIdx];
   const timing = el("entryTimingSelect").value;
   const capVal = parseInt(el("recCapSelect").value || "4", 10);
+  let rawLegSym = (el("legSymbolInput").value || "").trim().toUpperCase();
+  if (["SAME AS MAIN", "INHERIT", "DEFAULT", "SAME", "ALL NIFTY 50", "ALL F&O STOCKS"].includes(rawLegSym)) {
+    rawLegSym = "";
+  }
+  el("legSymbolHint").textContent = rawLegSym ? "Custom Stock" : "Same as Main";
   state.legs[state.activeLegIdx] = {
     ...leg,
     name: el("legNameInput").value.trim(),
+    symbol: rawLegSym,
     lots_mult: Math.max(1, parseInt(el("legLotsMultInput").value || "1", 10) || 1),
     side: state.side,
     entry_timing: timing,
@@ -299,24 +308,36 @@ function removeStrategyLeg(idx) {
   loadLegIntoEditor(nextIdx);
 }
 
+function resolvedLegSymLabel(leg) {
+  if (leg && leg.symbol) return leg.symbol;
+  if (state.scope === "single") return state.selectedSymbol || "NIFTY";
+  return "Each Stock";
+}
+
 function renderBasketBar() {
   const isCombo = state.legs.length > 1;
   el("basketBar").classList.toggle("hidden", !isCombo);
   el("editingBanner").classList.toggle("hidden", !isCombo);
   el("legNameField").classList.toggle("hidden", !isCombo);
+  el("legSymbolField").classList.toggle("hidden", !isCombo);
   el("legMultField").classList.toggle("hidden", !isCombo);
 
   if (!isCombo) return;
 
+  const anyCustomSym = state.legs.some((lg) => Boolean(lg.symbol));
   const chipsWrap = el("basketChips");
   chipsWrap.innerHTML = state.legs.map((leg, i) => {
     const col = LEG_COLORS[i % LEG_COLORS.length];
     const activeCls = i === state.activeLegIdx ? "active" : "";
     const label = escapeHtml(summarizeLegShort(leg, i));
+    const symBadge = anyCustomSym
+      ? `<span class="leg-chip-sym${leg.symbol ? "" : " inherited"}">${escapeHtml(resolvedLegSymLabel(leg))}</span>`
+      : "";
     return `
       ${i > 0 ? '<span class="basket-plus">+</span>' : ""}
       <div class="leg-chip ${activeCls}" data-leg-idx="${i}" title="Click to customize Leg ${i + 1}">
         <span class="leg-dot" style="background:${col};"></span>
+        ${symBadge}
         <span class="leg-chip-text">${label}</span>
         <span class="leg-chip-mult">${leg.lots_mult || 1}×</span>
         <button type="button" class="leg-chip-del" data-del-idx="${i}" title="Remove leg">×</button>
@@ -365,8 +386,12 @@ function syncTimingVisibility() {
 
 function updateActiveNote() {
   if (state.legs.length > 1) {
+    const anyCustomSym = state.legs.some((lg) => Boolean(lg.symbol));
     el("activeSummaryNote").textContent = state.legs
-      .map((lg, i) => `${summarizeLegShort(lg, i)} (${lg.lots_mult || 1}×)`)
+      .map((lg, i) => {
+        const prefix = anyCustomSym ? `[${resolvedLegSymLabel(lg)}] ` : "";
+        return `${prefix}${summarizeLegShort(lg, i)} (${lg.lots_mult || 1}×)`;
+      })
       .join("  +  ");
     return;
   }
@@ -401,10 +426,14 @@ function setScope(scope, labelText) {
     el("symbolInput").value = "ALL NIFTY 50";
     el("symbolTag").textContent = "Batch";
     el("lotSizeHint").textContent = "";
+    renderBasketBar();
+    updateActiveNote();
   } else if (scope === "all_stocks") {
     el("symbolInput").value = "ALL F&O STOCKS";
     el("symbolTag").textContent = "Batch";
     el("lotSizeHint").textContent = "";
+    renderBasketBar();
+    updateActiveNote();
   } else {
     selectSingleSymbol(labelText || state.selectedSymbol || "NIFTY");
   }
@@ -422,6 +451,33 @@ function selectSingleSymbol(sym) {
   el("symbolInput").value = clean;
   const found = state.symbols.find((s) => s.symbol === clean);
   el("symbolTag").textContent = found ? found.group : "Custom";
+  renderBasketBar();
+  updateActiveNote();
+}
+
+function renderLegSymbolMenu(query) {
+  const menu = el("legSymbolMenu");
+  const q = (query || "").trim().toUpperCase();
+  const activeSym = state.legs[state.activeLegIdx]?.symbol || "";
+  let html = "";
+
+  if (!q || "SAME AS MAIN".includes(q) || "INHERIT".includes(q)) {
+    const act = !activeSym ? "active" : "";
+    html += `<div class="combo-item ${act}" data-leg-sym=""><span>Same as Main (Inherit)</span><span class="item-badge">Default</span></div>`;
+  }
+
+  const matches = state.symbols.filter((s) => s.symbol.includes(q));
+  for (const g of ["Index", "NIFTY 50", "F&O Stock"]) {
+    const items = matches.filter((s) => s.group === g);
+    if (!items.length) continue;
+    html += `<div class="combo-group">${g} (${items.length})</div>`;
+    for (const item of items.slice(0, 60)) {
+      const act = item.symbol === activeSym ? "active" : "";
+      html += `<div class="combo-item ${act}" data-leg-sym="${item.symbol}"><span>${item.symbol}</span><span class="item-badge">${item.group}</span></div>`;
+    }
+  }
+  menu.innerHTML = html || `<div class="combo-group">No matching symbol</div>`;
+  menu.classList.remove("hidden");
 }
 
 function renderSymbolMenu(query) {
@@ -539,10 +595,10 @@ function bindEvents() {
     });
   });
 
-  ["exitBeforeDteInput", "legNameInput", "legLotsMultInput", "dteInput"].forEach((id) => {
+  ["exitBeforeDteInput", "legNameInput", "legSymbolInput", "legLotsMultInput", "dteInput"].forEach((id) => {
     el(id).addEventListener("input", () => {
       if (id === "exitBeforeDteInput") updateExitBeforeHint();
-      el("presetSelect").value = "custom";
+      if (id !== "legSymbolInput") el("presetSelect").value = "custom";
       syncEditorToActiveLeg();
     });
   });
@@ -559,8 +615,24 @@ function bindEvents() {
     else if (item.dataset.symbol) selectSingleSymbol(item.dataset.symbol);
     symMenu.classList.add("hidden");
   });
+
+  const legSymInput = el("legSymbolInput");
+  const legSymMenu = el("legSymbolMenu");
+  legSymInput.addEventListener("focus", () => { legSymInput.select(); renderLegSymbolMenu(""); });
+  legSymInput.addEventListener("input", () => renderLegSymbolMenu(legSymInput.value));
+  legSymInput.addEventListener("change", () => { syncEditorToActiveLeg(); });
+  legSymMenu.addEventListener("mousedown", (e) => {
+    const item = e.target.closest(".combo-item");
+    if (!item) return;
+    e.preventDefault();
+    legSymInput.value = item.dataset.legSym || "";
+    syncEditorToActiveLeg();
+    legSymMenu.classList.add("hidden");
+  });
+
   document.addEventListener("click", (e) => {
     if (!el("symbolCombo").contains(e.target)) symMenu.classList.add("hidden");
+    if (!el("legSymbolCombo").contains(e.target)) legSymMenu.classList.add("hidden");
   });
 
   el("lotsMinus").addEventListener("click", () => { el("lotsInput").value = Math.max(1, Number(el("lotsInput").value || 1) - 1); });
@@ -612,9 +684,14 @@ async function runBacktest() {
   updateProgressUI(0, "Starting...");
 
   try {
+    const allExplicitLegs = state.legs.length > 0 && state.legs.every((lg) => Boolean(lg.symbol));
+    const reqScope = allExplicitLegs ? "single" : state.scope;
+    const reqSymbol = allExplicitLegs
+      ? state.legs[0].symbol
+      : (state.scope === "single" ? el("symbolInput").value.trim().toUpperCase() : state.scope);
     const payload = {
-      scope: state.scope,
-      symbol: state.scope === "single" ? el("symbolInput").value.trim().toUpperCase() : state.scope,
+      scope: reqScope,
+      symbol: reqSymbol,
       from_month: el("fromMonth").value,
       to_month: el("toMonth").value,
       lots: Math.max(1, parseInt(el("lotsInput").value || "1", 10)),
@@ -723,9 +800,12 @@ function renderComboCompareStrip(s) {
   const cardsHtml = legSums.map((ls, i) => {
     const col = LEG_COLORS[i % LEG_COLORS.length];
     const cls = ls.net_pnl >= 0 ? "pos" : "neg";
+    const symBadge = ls.symbol && (s.is_cross_stock || ls.symbol !== s.symbol)
+      ? `<span class="leg-sym-pill">${escapeHtml(ls.symbol)}</span>`
+      : "";
     return `
       <div class="card combo-leg-card">
-        <div class="combo-leg-head"><span class="leg-dot" style="background:${col};"></span><span>${escapeHtml(ls.name)}</span></div>
+        <div class="combo-leg-head"><span class="leg-dot" style="background:${col};"></span><span>${escapeHtml(ls.name)}</span>${symBadge}</div>
         <div class="combo-leg-val ${cls}">${formatINR(ls.net_pnl, true)}</div>
         <div class="combo-leg-sub">${ls.wins}W / ${ls.losses}L (${ls.win_rate}%) · Profit ${formatINRCompact(ls.total_profit)} · Loss ${formatINRCompact(ls.total_loss)}</div>
       </div>
@@ -756,7 +836,12 @@ function renderSingleResults(data) {
   el("resultsArea").classList.remove("hidden");
   el("singleTableCard").classList.remove("hidden");
   el("batchTableCard").classList.add("hidden");
-  el("lotSizeHint").textContent = `${s.lot_size} / lot · ${s.qty} qty`;
+  if (s.is_cross_stock) {
+    const uniqCount = new Set(s.leg_symbols || []).size;
+    el("lotSizeHint").textContent = `${uniqCount} stocks`;
+  } else {
+    el("lotSizeHint").textContent = `${s.lot_size} / lot · ${s.qty} qty`;
+  }
 
   el("kpiNetLabel").textContent = data.is_combo ? `Combined Net P&L (${s.leg_count} Legs)` : "Net P&L (After Zerodha)";
   const netEl = el("kpiNetPnl");
@@ -1052,11 +1137,12 @@ function renderTradeTable(trades, s) {
 
 function renderComboTradeTable(trades, s) {
   const legSums = s.leg_summaries || [];
+  const isCross = Boolean(s.is_cross_stock);
   el("tradeTableHead").innerHTML = `
     <tr>
       <th>Month / Span</th>
       <th>Expiry</th>
-      ${legSums.map((ls, i) => `<th class="num"><span class="leg-dot" style="display:inline-block;margin-right:4px;background:${LEG_COLORS[i % LEG_COLORS.length]};"></span>L${i + 1} (${ls.side === "long" ? "L" : "S"})</th>`).join("")}
+      ${legSums.map((ls, i) => `<th class="num"><span class="leg-dot" style="display:inline-block;margin-right:4px;background:${LEG_COLORS[i % LEG_COLORS.length]};"></span>L${i + 1}${isCross && ls.symbol ? ` · ${escapeHtml(ls.symbol)}` : ""} (${ls.side === "long" ? "L" : "S"})</th>`).join("")}
       <th class="num">Gross</th>
       <th class="num">Zerodha</th>
       <th class="num">Combined Net</th>
@@ -1088,7 +1174,7 @@ function renderComboTradeTable(trades, s) {
       return `
         <div class="combo-leg-detail">
           <div class="combo-leg-detail-head">
-            <span><span class="leg-dot" style="display:inline-block;margin-right:5px;background:${LEG_COLORS[li % LEG_COLORS.length]};"></span>${escapeHtml(cell.name)}</span>
+            <span><span class="leg-dot" style="display:inline-block;margin-right:5px;background:${LEG_COLORS[li % LEG_COLORS.length]};"></span>${escapeHtml(cell.name)}${isCross && cell.symbol ? ` <span class="leg-sym-pill">${escapeHtml(cell.symbol)}</span>` : ""}</span>
             <span class="${cCls}">${formatINR(cell.net_pnl, true)}</span>
           </div>
           <div>${cell.entry_date} → ${cell.exit_date} · Strike ${cell.pe_strike}/${cell.ce_strike} (${cell.lots} lot / ${cell.qty} qty)</div>
@@ -1207,9 +1293,11 @@ function renderBatchTable() {
     const subTrades = (r.trades || []).map((t) => {
       const tCls = t.net_pnl >= 0 ? "pos" : "neg";
       if (state.batchIsCombo) {
-        const legParts = (t.legs || []).map((c, li) =>
-          c ? `L${li + 1}: ${formatINR(c.net_pnl, true)}` : `L${li + 1}: —`
-        ).join(" | ");
+        const legParts = (t.legs || []).map((c, li) => {
+          if (!c) return `L${li + 1}: —`;
+          const symTag = c.symbol && c.symbol !== r.symbol ? ` (${c.symbol})` : "";
+          return `L${li + 1}${symTag}: ${formatINR(c.net_pnl, true)}`;
+        }).join(" | ");
         return `
           <div class="sub-trade-item">
             <span><strong>${t.month}</strong> (${t.entry_date} → ${t.exit_date})</span>

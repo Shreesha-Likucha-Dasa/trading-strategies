@@ -1162,3 +1162,29 @@ tfoot tr.total-row td {
   opacity: 0.6;
   cursor: not-allowed;
 }
+
+.leg-chip-sym {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: #eff6ff;
+  color: var(--blue);
+  letter-spacing: 0.01em;
+}
+
+.leg-chip-sym.inherited {
+  background: var(--surface-muted);
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.leg-sym-pill {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #eff6ff;
+  color: var(--blue);
+  margin-left: auto;
+}

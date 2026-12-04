@@ -349,6 +349,7 @@ class _BoundedMonthGetter:
 def _build_default_leg(overrides: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     leg = {
         "name": "",
+        "symbol": "",
         "side": "short",
         "lots_mult": 1,
         "entry_timing": "dte",
@@ -467,11 +468,16 @@ def normalize_leg_spec(raw: Dict[str, Any], index: int = 0) -> Dict[str, Any]:
     sl_recovery_rounds = max(0, int(raw.get("sl_recovery_rounds") or 0))
     lots_mult = max(1, int(raw.get("lots_mult") or 1))
 
+    raw_sym = str(raw.get("symbol") or "").strip().upper()
+    if raw_sym in ("INHERIT", "DEFAULT", "SAME", "SAME AS MAIN", "ALL NIFTY 50", "ALL F&O STOCKS", "__NIFTY_50__", "__ALL_STOCKS__"):
+        raw_sym = ""
+
     auto_name = _auto_leg_label(side, entry_timing, dte_target, entry_day, entry_date, use_sl, profit_target_pct, exit_before_dte, sl_recovery_rounds, index)
     name = str(raw.get("name") or "").strip() or auto_name
 
     return {
         "name": name,
+        "symbol": raw_sym,
         "side": side,
         "lots_mult": lots_mult,
         "entry_timing": entry_timing,
@@ -536,13 +542,14 @@ def _auto_leg_label(
 
 def leg_signature(leg: Dict[str, Any]) -> str:
     """Stable cache-key signature for one normalized leg."""
+    sym_part = f":sym={leg['symbol']}" if leg.get("symbol") else ""
     return (
         f"{leg['side']}:{leg['lots_mult']}:{leg['entry_timing']}:{leg['dte_target']}:{leg['entry_day']}:{leg['entry_date']}:"
         f"{leg['otm_steps']}:{leg['wing_steps']}:{leg['sl_mult']}:{int(leg['use_sl'])}:{leg['sl_mode']}:"
         f"{leg['profit_target_pct']}:{int(leg['move_to_cost'])}:{leg['exit_before_dte']}:"
         f"{leg['mfe_lock_trig']}:{leg['mfe_lock_floor']}:{leg['comb_sl_pct']}:{leg['sl_recovery_rounds']}:"
         f"{leg['rec_r1_otm']}:{leg['rec_r2_otm']}:{leg['rec_dte']}:{leg['rec_sl_mult']}:{leg['rec_r1_pt']}:{leg['rec_r2_pt']}:"
-        f"{int(leg['rec_mtc'])}:{leg['rec_trend_thresh']}:{leg['rec_r1_cap']}:{leg['rec_r2_cap']}"
+        f"{int(leg['rec_mtc'])}:{leg['rec_trend_thresh']}:{leg['rec_r1_cap']}:{leg['rec_r2_cap']}{sym_part}"
     )
 
 
@@ -671,11 +678,19 @@ def _combine_symbol_trades(
     to_month: str,
     base_lots: int,
 ) -> Dict[str, Any]:
-    """Align and combine K legs' monthly cycles for one symbol."""
+    """Align and combine K legs' monthly cycles for one symbol or cross-stock legs."""
+    leg_symbols = [str(lg.get("symbol") or symbol).strip().upper() for lg in legs]
+    ordered_syms: List[str] = []
+    for ls in leg_symbols:
+        if ls not in ordered_syms:
+            ordered_syms.append(ls)
+    is_cross_stock = len(ordered_syms) > 1
+    display_symbol = " + ".join(ordered_syms) if is_cross_stock else symbol
+
     cycles: Dict[Tuple[str, str], Dict[int, List[Dict[str, Any]]]] = {}
     for leg_idx, tlist in enumerate(leg_trades_list):
         for t in tlist:
-            key = (str(t.get("month") or ""), str(t.get("expiry") or ""))
+            key = (str(t.get("month") or ""), "" if is_cross_stock else str(t.get("expiry") or ""))
             bucket = cycles.setdefault(key, {})
             bucket.setdefault(leg_idx, []).append(t)
 
@@ -683,8 +698,8 @@ def _combine_symbol_trades(
     combined_trades: List[Dict[str, Any]] = []
     leg_run_pnls = [0.0 for _ in legs]
 
-    for ym, exp in sorted_keys:
-        bucket = cycles[(ym, exp)]
+    for ym, exp_key in sorted_keys:
+        bucket = cycles[(ym, exp_key)]
         all_cycle_trades: List[Dict[str, Any]] = []
         leg_cells: List[Optional[Dict[str, Any]]] = []
         agg_charges = {k: 0.0 for k in CHARGE_KEYS}
@@ -699,7 +714,7 @@ def _combine_symbol_trades(
                 leg_cells.append(None)
                 continue
             all_cycle_trades.extend(tgroup)
-            if cycle_lot_size == 0:
+            if not is_cross_stock and cycle_lot_size == 0:
                 cycle_lot_size = int(tgroup[0].get("lot_size") or 0)
 
             lg_gross = round(sum(float(x["gross_pnl"]) for x in tgroup), 2)
@@ -720,6 +735,7 @@ def _combine_symbol_trades(
             leg_cells.append({
                 "leg_idx": leg_idx,
                 "name": leg["name"],
+                "symbol": leg_symbols[leg_idx],
                 "side": leg["side"],
                 "lots": primary.get("lots", base_lots),
                 "qty": primary.get("qty", 0),
@@ -746,6 +762,12 @@ def _combine_symbol_trades(
                 "long_net_pnl": round(sum(float(x.get("long_net_pnl") or 0.0) for x in tgroup), 2),
                 "trades": tgroup,
             })
+
+        if is_cross_stock:
+            uniq_exps = sorted({str(t.get("expiry") or "") for t in all_cycle_trades if t.get("expiry")})
+            exp = uniq_exps[0] if len(uniq_exps) == 1 else " / ".join(uniq_exps)
+        else:
+            exp = exp_key
 
         peak_margin, sum_margin = _cycle_peak_concurrent_margin(all_cycle_trades)
         entry_dt = min(str(t["entry_date"]) for t in all_cycle_trades)
@@ -778,7 +800,7 @@ def _combine_symbol_trades(
     # Build combined summary + per-leg standalone summaries
     n = len(combined_trades)
     if n == 0:
-        return {"error": f"No valid trades found for {symbol}.", "trades": [], "summary": {}, "is_batch": False, "is_combo": True}
+        return {"error": f"No valid trades found for {display_symbol}.", "trades": [], "summary": {}, "is_batch": False, "is_combo": True}
 
     wins = sum(1 for t in combined_trades if t["net_pnl"] > 0)
     sl_total = sum(int(t["sl_hits"]) for t in combined_trades)
@@ -830,8 +852,10 @@ def _combine_symbol_trades(
         leg_summaries.append({
             "leg_idx": leg_idx,
             "name": leg["name"],
+            "symbol": leg_symbols[leg_idx],
             "side": leg["side"],
             "lots": max(1, base_lots * int(leg.get("lots_mult") or 1)),
+            "lot_size": int(tlist[-1].get("lot_size") or 0) if tlist else 0,
             "lots_mult": int(leg.get("lots_mult") or 1),
             "total_trades": ln,
             "wins": lw,
@@ -847,17 +871,19 @@ def _combine_symbol_trades(
             **l_pl,
         })
 
-    lot_size = int(combined_trades[-1].get("lot_size") or 0)
+    lot_size = 0 if is_cross_stock else int(combined_trades[-1].get("lot_size") or 0)
     return {
         "is_batch": False,
         "is_combo": True,
         "summary": {
-            "symbol": symbol,
+            "symbol": display_symbol,
+            "is_cross_stock": is_cross_stock,
+            "leg_symbols": leg_symbols,
             "from_month": from_month,
             "to_month": to_month,
             "lots": base_lots,
             "lot_size": lot_size,
-            "qty": lot_size * base_lots,
+            "qty": lot_size * base_lots if lot_size else 0,
             "leg_count": len(legs),
             "total_trades": n,
             "wins": wins,
@@ -903,23 +929,35 @@ def run_v3_1_backtest(
     for d in all_dates:
         dates_by_month.setdefault(d[:7], []).append(d)
 
+    eff_syms = [str(lg.get("symbol") or symbol).strip().upper() for lg in norm_legs]
     lean_cache = _get_lean_v31_cache(store)
-    month_getter = _BoundedMonthGetter(
-        lean_cache, store, dates_by_month, filter_syms={symbol}, max_months=84, filter_key=f"single:{symbol}"
-    )
     shared_iv_cache: Dict[Tuple[str, str], Optional[float]] = {}
+    month_getters: Dict[str, _BoundedMonthGetter] = {}
+
+    def _getter_for(sym_target: str) -> _BoundedMonthGetter:
+        if sym_target not in month_getters:
+            # Keep only 1 symbol's slim months resident at a time when running cross-stock legs
+            if len(set(eff_syms)) > 1:
+                for g in list(month_getters.values()):
+                    g.clear()
+                month_getters.clear()
+            month_getters[sym_target] = _BoundedMonthGetter(
+                lean_cache, store, dates_by_month, filter_syms={sym_target}, max_months=84, filter_key=f"single:{sym_target}"
+            )
+        return month_getters[sym_target]
 
     try:
         if len(norm_legs) == 1:
+            eff_sym = eff_syms[0]
             kw = _leg_run_kwargs(norm_legs[0], base_lots, include_iv_metrics)
             res = run_v3_backtest(
-                store, symbol, from_month, to_month,
+                store, eff_sym, from_month, to_month,
                 iv_cache=shared_iv_cache,
                 progress_callback=progress_callback,
                 _all_dates=all_dates,
                 _date_to_idx=date_to_idx,
                 _dates_by_month=dates_by_month,
-                _day_getter=month_getter,
+                _day_getter=_getter_for(eff_sym),
                 **kw,
             )
             return enrich_single_or_batch_result(res)
@@ -927,26 +965,29 @@ def run_v3_1_backtest(
         leg_trades_list: List[List[Dict[str, Any]]] = []
         n_legs = len(norm_legs)
         for leg_idx, leg in enumerate(norm_legs):
+            eff_sym = eff_syms[leg_idx]
             if progress_callback is not None:
-                progress_callback(leg_idx, n_legs, f"{symbol} · Running {leg['name']}...")
+                progress_callback(leg_idx, n_legs, f"{eff_sym} · Running {leg['name']}...")
             kw = _leg_run_kwargs(leg, base_lots, include_iv_metrics)
             res = run_v3_backtest(
-                store, symbol, from_month, to_month,
+                store, eff_sym, from_month, to_month,
                 iv_cache=shared_iv_cache,
                 _all_dates=all_dates,
                 _date_to_idx=date_to_idx,
                 _dates_by_month=dates_by_month,
-                _day_getter=month_getter,
+                _day_getter=_getter_for(eff_sym),
                 **kw,
             )
             leg_trades_list.append(list(res.get("trades") or []))
 
         if progress_callback is not None:
-            progress_callback(n_legs, n_legs, f"{symbol} · Combining {n_legs} legs...")
+            progress_callback(n_legs, n_legs, f"Combining {n_legs} legs...")
 
         return _combine_symbol_trades(symbol, norm_legs, leg_trades_list, from_month, to_month, base_lots)
     finally:
-        month_getter.clear()
+        for g in month_getters.values():
+            g.clear()
+        month_getters.clear()
 
 
 def _run_single_leg_batch_lean(
@@ -1165,9 +1206,10 @@ def run_v3_1_batch_backtest(
         dates_by_month.setdefault(d[:7], []).append(d)
 
     lean_cache = _get_lean_v31_cache(store)
+    fixed_syms = {lg["symbol"] for lg in norm_legs if lg.get("symbol")}
     target_set = {str(s["symbol"]) for s in targets}
-    filter_syms = target_set if scope == "nifty50" else None
-    filter_key = "nifty50" if scope == "nifty50" else "ALL"
+    filter_syms = (target_set | fixed_syms) if scope == "nifty50" else None
+    filter_key = ("nifty50" if not fixed_syms else "nifty50+" + "+".join(sorted(fixed_syms))) if scope == "nifty50" else "ALL"
     max_ram_months = 3 if filter_syms is not None else 2
     month_getter = _BoundedMonthGetter(
         lean_cache, store, dates_by_month, filter_syms=filter_syms, max_months=max_ram_months, filter_key=filter_key
@@ -1184,6 +1226,7 @@ def run_v3_1_batch_backtest(
     trades_by_sym_leg: Dict[str, List[List[Dict[str, Any]]]] = {
         str(s["symbol"]): [[] for _ in norm_legs] for s in targets
     }
+    fixed_leg_cache: Dict[Tuple[int, str, str], List[Dict[str, Any]]] = {}
     group_by_sym = {str(s["symbol"]): s["group"] for s in targets}
 
     n_months = max(1, len(selected_months))
@@ -1204,17 +1247,34 @@ def run_v3_1_batch_backtest(
                     if leg["entry_timing"] == "exact_date" and ym != selected_months[0]:
                         done_units += 1
                         continue
-                    res = run_v3_backtest(
-                        store, sym, fm, tm,
-                        iv_cache=shared_iv_cache,
-                        _all_dates=all_dates,
-                        _date_to_idx=date_to_idx,
-                        _dates_by_month=dates_by_month,
-                        _day_getter=month_getter,
-                        **kw,
-                    )
-                    if res.get("trades"):
-                        trades_by_sym_leg[sym][leg_idx].extend(res["trades"])
+                    eff_sym = leg.get("symbol") or sym
+                    if leg.get("symbol"):
+                        ckey = (leg_idx, fm, tm)
+                        if ckey not in fixed_leg_cache:
+                            fres = run_v3_backtest(
+                                store, eff_sym, fm, tm,
+                                iv_cache=shared_iv_cache,
+                                _all_dates=all_dates,
+                                _date_to_idx=date_to_idx,
+                                _dates_by_month=dates_by_month,
+                                _day_getter=month_getter,
+                                **kw,
+                            )
+                            fixed_leg_cache[ckey] = list(fres.get("trades") or [])
+                        if fixed_leg_cache[ckey]:
+                            trades_by_sym_leg[sym][leg_idx].extend(dict(t) for t in fixed_leg_cache[ckey])
+                    else:
+                        res = run_v3_backtest(
+                            store, eff_sym, fm, tm,
+                            iv_cache=shared_iv_cache,
+                            _all_dates=all_dates,
+                            _date_to_idx=date_to_idx,
+                            _dates_by_month=dates_by_month,
+                            _day_getter=month_getter,
+                            **kw,
+                        )
+                        if res.get("trades"):
+                            trades_by_sym_leg[sym][leg_idx].extend(res["trades"])
                     done_units += 1
                 if progress_callback is not None and (s_idx % 4 == 0 or s_idx == n_targets - 1):
                     progress_callback(done_units, total_units, f"{ym} · {sym} ({n_legs} legs)")
@@ -1334,6 +1394,7 @@ def run_v3_1_batch_backtest(
         leg_summaries.append({
             "leg_idx": li,
             "name": leg["name"],
+            "symbol": leg.get("symbol") or "",
             "side": leg["side"],
             "lots_mult": leg["lots_mult"],
             "total_trades": ag["trades"],

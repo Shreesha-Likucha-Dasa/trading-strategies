@@ -291,7 +291,8 @@ def _leg_desc(leg: Dict[str, Any], idx: int) -> str:
     ex_txt = f"Exit {ex}-DTE" if ex > 0 else "Hold Expiry"
     ph = int(leg.get("sl_recovery_rounds") or 0)
     ph_txt = f" · Phoenix-{ph}R" if ph > 0 else ""
-    return f"{leg.get('name') or f'Leg {idx + 1}'}: {side} · {t_txt} · {leg.get('lots_mult', 1)}× · {sl_txt} · {pt_txt} · {ex_txt}{ph_txt}"
+    sym_txt = f"[{leg['symbol']}] " if leg.get("symbol") else ""
+    return f"{sym_txt}{leg.get('name') or f'Leg {idx + 1}'}: {side} · {t_txt} · {leg.get('lots_mult', 1)}× · {sl_txt} · {pt_txt} · {ex_txt}{ph_txt}"
 
 
 def build_v3_1_excel_workbook(result: Dict[str, Any], legs: Optional[List[Dict[str, Any]]] = None) -> bytes:
@@ -356,8 +357,9 @@ def build_v3_1_excel_workbook(result: Dict[str, Any], legs: Optional[List[Dict[s
             t_st = ST_TEXT_ALT if alt else ST_TEXT
             i_st = ST_INT_ALT if alt else ST_INT
             p_st = ST_PCT_ALT if alt else ST_PCT
+            leg_disp = f"[{ls['symbol']}] {ls['name']}" if (s.get("is_cross_stock") and ls.get("symbol")) else ls["name"]
             sh_sum.add_row([
-                (ls["name"], t_st), (ls["side"].title(), t_st),
+                (leg_disp, t_st), (ls["side"].title(), t_st),
                 (int(ls["total_trades"]), i_st), (int(ls["wins"]), i_st), (int(ls["losses"]), i_st),
                 (float(ls["win_rate"]), p_st),
                 (round(float(ls.get("total_profit") or 0), 2), ST_INR_POS_ALT if alt else ST_INR_POS),
@@ -443,8 +445,10 @@ def _build_combo_single_sheets(result: Dict[str, Any], s: Dict[str, Any]) -> Lis
     trades = result.get("trades") or []
     leg_sums = s.get("leg_summaries") or []
     headers = [("Month", ST_HDR), ("Entry -> Exit", ST_HDR), ("Expiry", ST_HDR)]
+    is_cross = bool(s.get("is_cross_stock"))
     for i, ls in enumerate(leg_sums):
-        headers.append((f"L{i + 1}: {ls['name']}", ST_HDR_NUM))
+        sym_lbl = f" ({ls['symbol']})" if (is_cross and ls.get("symbol")) else ""
+        headers.append((f"L{i + 1}{sym_lbl}: {ls['name']}", ST_HDR_NUM))
     headers.extend([
         ("Gross (₹)", ST_HDR_NUM), ("Zerodha (₹)", ST_HDR_NUM), ("Combined Net (₹)", ST_HDR_NUM),
         ("Peak Margin (₹)", ST_HDR_NUM), ("Status", ST_HDR),
@@ -510,8 +514,9 @@ def _build_combo_single_sheets(result: Dict[str, Any], s: Dict[str, Any]) -> Lis
             d_idx += 1
             t_st = ST_TEXT_ALT if alt else ST_TEXT
             n_st = ST_INR_ALT if alt else ST_INR
+            strat_lbl = f"[{cell['symbol']}] {cell['name']}" if (is_cross and cell.get("symbol")) else cell["name"]
             sh_det.add_row([
-                (t["month"], t_st), (f"L{li + 1}", t_st), (cell["name"], t_st), (cell["side"].title(), t_st),
+                (t["month"], t_st), (f"L{li + 1}", t_st), (strat_lbl, t_st), (cell["side"].title(), t_st),
                 (cell["entry_date"], t_st), (cell["exit_date"], t_st), (cell["expiry"], t_st),
                 (f"{cell['pe_strike']}/{cell['ce_strike']}", t_st),
                 (f"{cell['ce_entry']:.1f} -> {cell['ce_exit']:.1f}", t_st),

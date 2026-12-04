@@ -114,7 +114,7 @@ def main() -> None:
         f"Net={s['net_pnl']:.2f} (Profit=+{s['total_profit']:.2f}, Loss={s['total_loss']:.2f}, PF={s['profit_factor']})"
     )
 
-    # 2. Verify 3-leg arbitrary custom combination with independent params & lots_mult
+    # 3. Verify 3-leg arbitrary custom combination with independent params & lots_mult
     legs_3 = [
         COMBO_LONG_EXIT7_SHORT7_PRESET["legs"][0],
         {**COMBO_LONG_EXIT7_SHORT7_PRESET["legs"][1], "lots_mult": 2, "profit_target_pct": 35.0},
@@ -137,6 +137,28 @@ def main() -> None:
     s3 = res_3["summary"]
     assert abs(sum(ls["net_pnl"] for ls in s3["leg_summaries"]) - s3["net_pnl"]) < 0.05
     print(f"[OK] 3-Leg Custom NIFTY 2026: Net={s3['net_pnl']:.2f} (Profit=+{s3['total_profit']:.2f}, Loss={s3['total_loss']:.2f})")
+
+    # 2b. Verify Cross-Stock Combo (Leg 1 ICICIBANK + Leg 2 NIFTY), plus batch-bypass when all legs explicit
+    legs_cross = [
+        {**COMBO_LONG_EXIT7_SHORT7_PRESET["legs"][0], "symbol": "ICICIBANK"},
+        {**COMBO_LONG_EXIT7_SHORT7_PRESET["legs"][1], "symbol": "NIFTY"},
+    ]
+    res_cross = st.run_backtest({
+        "scope": "nifty50", "symbol": "ALL NIFTY 50",
+        "from_month": "2026-01", "to_month": "2026-11", "lots": 1, "legs": legs_cross,
+    })
+    assert "error" not in res_cross and res_cross["is_batch"] is False and res_cross["is_combo"] is True
+    sc = res_cross["summary"]
+    assert sc["is_cross_stock"] is True and sc["symbol"] == "ICICIBANK + NIFTY", sc
+    assert sc["leg_summaries"][0]["symbol"] == "ICICIBANK" and sc["leg_summaries"][1]["symbol"] == "NIFTY"
+    assert abs(sum(ls["net_pnl"] for ls in sc["leg_summaries"]) - sc["net_pnl"]) < 0.05
+    res_icici_l1 = run_v3_1_backtest(st.store, "ICICIBANK", "2026-01", "2026-11", legs=[COMBO_LONG_EXIT7_SHORT7_PRESET["legs"][0]], base_lots=1)
+    assert abs(sc["leg_summaries"][0]["net_pnl"] - res_icici_l1["summary"]["net_pnl"]) < 0.05
+    assert abs(sc["leg_summaries"][1]["net_pnl"] - s["leg_summaries"][1]["net_pnl"]) < 0.05
+    print(
+        f"[OK] Cross-Stock Combo ICICIBANK + NIFTY 2026: {sc['wins']}W/{sc['losses']}L | "
+        f"Net={sc['net_pnl']:.2f} (L1={sc['leg_summaries'][0]['net_pnl']:.2f}, L2={sc['leg_summaries'][1]['net_pnl']:.2f})"
+    )
 
     # 3. Verify 0 regression on V3 single strategy (long_phoenix_6)
     p6 = dict(next(p for p in V3_1_PRESETS if p["id"] == "long_phoenix_6"))
@@ -207,9 +229,10 @@ def main() -> None:
             assert payload["cached"] is True
             assert payload["summary"]["net_pnl"] == s["net_pnl"]
 
-        # Export Excel checks for Single Combo, Single Plain, and Batch Combo
+        # Export Excel checks for Single Combo, Cross-Stock Combo, Single Plain, and Batch Combo
         for label, exp_body, exp_sheets in [
             ("Combo Single", {"result": res_combo, "legs": COMBO_LONG_EXIT7_SHORT7_PRESET["legs"]}, ["Dashboard", "Combined Cycle Log", "Leg Trade Details"]),
+            ("Cross-Stock Combo", {"result": res_cross, "legs": legs_cross}, ["Dashboard", "Combined Cycle Log", "Leg Trade Details"]),
             ("Plain Single", {"result": res_v3_1_single, "legs": [p6]}, ["Dashboard", "Trade Log"]),
             ("Batch Combo", {"result": res_batch, "legs": COMBO_LONG_EXIT7_SHORT7_PRESET["legs"]}, ["Dashboard", "All Stocks Results", "Stock Monthly Breakdown"]),
         ]:
