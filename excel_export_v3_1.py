@@ -402,7 +402,6 @@ def _build_plain_single_sheet(result: Dict[str, Any], s: Dict[str, Any]) -> _She
     trades = result.get("trades") or []
     headers = [
         ("Entry Date", ST_HDR), ("Exit Date", ST_HDR), ("Expiry", ST_HDR), ("Strike", ST_HDR),
-        ("IV %", ST_HDR_NUM), ("IVP %", ST_HDR_NUM),
         ("CE Entry", ST_HDR_NUM), ("PE Entry", ST_HDR_NUM), ("CE Exit", ST_HDR_NUM), ("PE Exit", ST_HDR_NUM),
         ("SL Leg", ST_HDR), ("SL Trigger", ST_HDR_NUM), ("Gross (₹)", ST_HDR_NUM),
         ("Zerodha (₹)", ST_HDR_NUM), ("Net P&L (₹)", ST_HDR_NUM), ("Margin / Cap (₹)", ST_HDR_NUM), ("Status", ST_HDR),
@@ -413,12 +412,9 @@ def _build_plain_single_sheet(result: Dict[str, Any], s: Dict[str, Any]) -> _She
         alt = i % 2 == 1
         t_st = ST_TEXT_ALT if alt else ST_TEXT
         n_st = ST_INR_ALT if alt else ST_INR
-        p_st = ST_PCT_ALT if alt else ST_PCT
         strike_lbl = str(t["atm_strike"]) if t["ce_strike"] == t["pe_strike"] else f"{t['pe_strike']}/{t['ce_strike']}"
         sh.add_row([
             (t["entry_date"], t_st), (t["exit_date"], t_st), (t["expiry"], t_st), (strike_lbl, t_st),
-            (float(t["iv"]) if t.get("iv") is not None else None, p_st),
-            (float(t["ivp"]) if t.get("ivp") is not None else None, p_st),
             (round(float(t["ce_entry"]), 2), n_st), (round(float(t["pe_entry"]), 2), n_st),
             (round(float(t["ce_exit"]), 2), n_st), (round(float(t["pe_exit"]), 2), n_st),
             (str(t["x_leg"]), t_st), (round(float(t["x_sl"]), 2), n_st),
@@ -432,9 +428,8 @@ def _build_plain_single_sheet(result: Dict[str, Any], s: Dict[str, Any]) -> _She
         (f"TOTAL ({s.get('total_trades', 0)} trades: {s.get('wins', 0)}W / {s.get('losses', 0)}L)", ST_TOTAL_TEXT),
         (f"Profit: ₹{s.get('total_profit', 0):,.2f}", ST_TOTAL_INR_POS),
         (f"Loss: ₹{s.get('total_loss', 0):,.2f}", ST_TOTAL_INR_NEG),
-        ("", ST_TOTAL_TEXT), ("", ST_TOTAL_TEXT), ("", ST_TOTAL_TEXT),
         ("", ST_TOTAL_TEXT), ("", ST_TOTAL_TEXT), ("", ST_TOTAL_TEXT), ("", ST_TOTAL_TEXT), ("", ST_TOTAL_TEXT),
-        ("", ST_TOTAL_TEXT),
+        ("", ST_TOTAL_TEXT), ("", ST_TOTAL_TEXT),
         (round(float(s.get("gross_pnl") or 0), 2), _signed_inr_style(float(s.get("gross_pnl") or 0), False, total=True)),
         (round(float(s.get("total_charges") or 0), 2), ST_TOTAL_INR),
         (round(float(s.get("net_pnl") or 0), 2), _signed_inr_style(float(s.get("net_pnl") or 0), False, total=True)),
@@ -447,7 +442,7 @@ def _build_plain_single_sheet(result: Dict[str, Any], s: Dict[str, Any]) -> _She
 def _build_combo_single_sheets(result: Dict[str, Any], s: Dict[str, Any]) -> List[_Sheet]:
     trades = result.get("trades") or []
     leg_sums = s.get("leg_summaries") or []
-    headers = [("Month", ST_HDR), ("Entry -> Exit", ST_HDR), ("Expiry", ST_HDR), ("IV %", ST_HDR_NUM), ("IVP %", ST_HDR_NUM)]
+    headers = [("Month", ST_HDR), ("Entry -> Exit", ST_HDR), ("Expiry", ST_HDR)]
     for i, ls in enumerate(leg_sums):
         headers.append((f"L{i + 1}: {ls['name']}", ST_HDR_NUM))
     headers.extend([
@@ -461,13 +456,10 @@ def _build_combo_single_sheets(result: Dict[str, Any], s: Dict[str, Any]) -> Lis
         alt = idx % 2 == 1
         t_st = ST_TEXT_ALT if alt else ST_TEXT
         n_st = ST_INR_ALT if alt else ST_INR
-        p_st = ST_PCT_ALT if alt else ST_PCT
         row: List[Tuple[Any, int]] = [
             (t["month"], t_st),
             (f"{t['entry_date']} -> {t['exit_date']}", t_st),
             (t["expiry"], t_st),
-            (float(t["iv"]) if t.get("iv") is not None else None, p_st),
-            (float(t["ivp"]) if t.get("ivp") is not None else None, p_st),
         ]
         for cell in (t.get("legs") or []):
             if cell is None:
@@ -487,8 +479,6 @@ def _build_combo_single_sheets(result: Dict[str, Any], s: Dict[str, Any]) -> Lis
         (f"TOTAL ({s.get('total_trades', 0)} cycles: {s.get('wins', 0)}W / {s.get('losses', 0)}L)", ST_TOTAL_TEXT),
         (round(float(s.get("total_profit") or 0), 2), ST_TOTAL_INR_POS),
         (round(float(s.get("total_loss") or 0), 2), ST_TOTAL_INR_NEG),
-        (float(s["avg_iv"]) if s.get("avg_iv") is not None else None, ST_TOTAL_PCT),
-        (float(s["avg_ivp"]) if s.get("avg_ivp") is not None else None, ST_TOTAL_PCT),
     ]
     for ls in leg_sums:
         tot_row.append((round(float(ls["net_pnl"]), 2), _signed_inr_style(float(ls["net_pnl"]), False, total=True)))
@@ -542,7 +532,6 @@ def _build_batch_sheets(result: Dict[str, Any], s: Dict[str, Any]) -> List[_Shee
 
     headers = [
         ("Stock", ST_HDR), ("Group", ST_HDR), ("Lot Size", ST_HDR_NUM), ("Margin / Cap (₹)", ST_HDR_NUM),
-        ("Avg IV %", ST_HDR_NUM), ("Avg IVP %", ST_HDR_NUM),
         ("Trades", ST_HDR_NUM), ("Wins", ST_HDR_NUM), ("Losses", ST_HDR_NUM), ("Win Rate", ST_HDR_NUM),
         ("Net Profit (₹)", ST_HDR_NUM), ("Net Loss (₹)", ST_HDR_NUM),
     ]
@@ -563,8 +552,6 @@ def _build_batch_sheets(result: Dict[str, Any], s: Dict[str, Any]) -> List[_Shee
         row: List[Tuple[Any, int]] = [
             (r["symbol"], t_st), (r["group"], t_st), (int(r["lot_size"]), i_st),
             (round(float(r["est_margin"]), 2), n_st),
-            (float(r["avg_iv"]) if r.get("avg_iv") is not None else None, p_st),
-            (float(r["avg_ivp"]) if r.get("avg_ivp") is not None else None, p_st),
             (int(r["total_trades"]), i_st), (int(r["wins"]), i_st), (int(r["losses"]), i_st), (float(r["win_rate"]), p_st),
             (round(float(r.get("total_profit") or 0), 2), ST_INR_POS_ALT if alt else ST_INR_POS),
             (round(float(r.get("total_loss") or 0), 2), ST_INR_NEG_ALT if alt else ST_INR_NEG),
@@ -595,7 +582,6 @@ def _build_batch_sheets(result: Dict[str, Any], s: Dict[str, Any]) -> List[_Shee
     tot_row: List[Tuple[Any, int]] = [
         (f"TOTAL ({len(stocks)} stocks)", ST_TOTAL_TEXT), ("All Groups", ST_TOTAL_TEXT), ("", ST_TOTAL_TEXT),
         (round(tot_margin, 2), ST_TOTAL_INR),
-        ("", ST_TOTAL_TEXT), ("", ST_TOTAL_TEXT),
         (tot_trades, ST_TOTAL_INT), (tot_wins, ST_TOTAL_INT), (tot_losses, ST_TOTAL_INT), (tot_wr, ST_TOTAL_PCT),
         (round(tot_profit, 2), ST_TOTAL_INR_POS), (round(tot_loss, 2), ST_TOTAL_INR_NEG),
     ]

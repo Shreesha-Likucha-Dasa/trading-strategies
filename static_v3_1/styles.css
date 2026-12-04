@@ -1162,32 +1162,3 @@ tfoot tr.total-row td {
   opacity: 0.6;
   cursor: not-allowed;
 }
-
-.iv-cell {
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-
-.ivp-badge {
-  display: inline-block;
-  margin-left: 4px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 10.5px;
-  font-weight: 600;
-}
-
-.ivp-badge.low {
-  background: var(--green-bg);
-  color: var(--green);
-}
-
-.ivp-badge.mid {
-  background: var(--surface-muted);
-  color: var(--text-muted);
-}
-
-.ivp-badge.high {
-  background: var(--amber-bg);
-  color: var(--amber);
-}
