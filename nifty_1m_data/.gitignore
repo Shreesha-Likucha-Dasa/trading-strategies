@@ -1,0 +1,7 @@
+# Downloaded Parquet data and Hugging Face cache
+data/
+
+# Virtual environment and caches
+.venv/
+__pycache__/
+*.py[cod]

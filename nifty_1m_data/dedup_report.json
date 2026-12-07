@@ -1,0 +1,11 @@
+{
+  "generated_at_utc": "2026-12-07T16:43:36.737846+00:00",
+  "options_dir": "/home/shreesha/Downloads/trading-strategies/nifty_1m_data/data/options/NIFTY",
+  "dry_run": false,
+  "files_processed": 267,
+  "total_duplicates_removed": 30363281,
+  "total_conflicting_keys": 0,
+  "mb_before": 890.6,
+  "mb_after": 778.53,
+  "files_with_conflicts": []
+}
