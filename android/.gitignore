@@ -1,0 +1,12 @@
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+dist/*.sqlite
+dist/*.sqlite-*
+app/src/main/assets/*.sqlite
+app/src/main/assets/*.sqlite-*
+captures/
+.cxx/
