@@ -4,8 +4,14 @@ An isolated, Straddle-Lab-inspired AI Options Signal & Replay Backtester built a
 
 ## Quick Start
 
+From the repository root (`trading-strategies/`):
+
 ```bash
-cd /home/t0095ar/Downloads/others/ai-simulator
+# 1. Create virtualenv and install dependencies (first-time setup)
+python3 -m venv ai_mcp_lab/.venv
+ai_mcp_lab/.venv/bin/pip install -r ai_mcp_lab/requirements.txt
+
+# 2. Launch the server
 PYTHONPATH=. ai_mcp_lab/.venv/bin/python -m ai_mcp_lab.server
 ```
 
@@ -14,8 +20,8 @@ Open **http://127.0.0.1:8770** in your browser.
 ## Standalone MCP Server (For Claude Desktop / Antigravity / MCP Inspector)
 
 ```bash
-PYTHONPATH=/home/t0095ar/Downloads/others/ai-simulator \
-  /home/t0095ar/Downloads/others/ai-simulator/ai_mcp_lab/.venv/bin/python \
+PYTHONPATH=/path/to/trading-strategies \
+  /path/to/trading-strategies/ai_mcp_lab/.venv/bin/python \
   -m ai_mcp_lab.mcp_server.historical_mcp
 ```
 
