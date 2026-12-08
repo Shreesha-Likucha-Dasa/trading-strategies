@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI MCP Options Lab · Autonomous Signal &amp; Replay Engine</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="page">
+    <!-- Topbar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">MCP·AI</div>
+        <div>
+          <h1>AI MCP Options Lab</h1>
+          <p class="subtitle">Autonomous Mode-1 Signal Engine · Generic Interface (Historical Replay → Dhan / Kite)</p>
+        </div>
+      </div>
+
+      <div class="source-wrap">
+        <div class="source-pill" id="dataSummaryPill">Loading 1m Parquet...</div>
+        <button type="button" class="btn-ghost" id="toggleMcpBtn">MCP Health &amp; Tools</button>
+        <button type="button" class="btn-ghost" id="toggleAiBtn">AI Provider &amp; Key</button>
+      </div>
+    </header>
+
+    <!-- Collapsible AI Provider & API Key Drawer -->
+    <section class="card drawer hidden" id="aiDrawer">
+      <div class="drawer-head">
+        <div>
+          <h3>AI Brain &amp; API Key Configuration</h3>
+          <p class="muted">Run free with the MCP Baseline Analyst, locally via Ollama (no key), or connect Gemini / Claude / OpenAI.</p>
+        </div>
+        <button type="button" class="btn-ghost" id="closeAiDrawerBtn">✕</button>
+      </div>
+
+      <div class="drawer-grid">
+        <div class="field">
+          <label for="providerSelect">AI Provider</label>
+          <select id="providerSelect">
+            <option value="baseline">Free MCP Baseline Analyst (No API Key)</option>
+            <option value="gemini">Google Gemini</option>
+            <option value="anthropic">Anthropic Claude</option>
+            <option value="openai">OpenAI GPT</option>
+            <option value="ollama">Local Ollama (No API Key)</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="modelInput">Model Name</label>
+          <input type="text" id="modelInput" value="deterministic-mcp-v1" placeholder="e.g. gemini-2.5-flash / qwen2.5:7b" />
+          <div id="modelSuggestionsHint" class="label-hint"></div>
+        </div>
+
+        <div class="field" id="apiKeyField">
+          <label for="apiKeyInput">API Key <span class="label-hint">(kept in browser session only)</span></label>
+          <input type="password" id="apiKeyInput" placeholder="Paste API key (not needed for Baseline / Ollama)" autocomplete="off" />
+        </div>
+
+        <div class="field hidden" id="ollamaUrlField">
+          <label for="ollamaUrlInput">Ollama Base URL</label>
+          <div class="inline-row">
+            <input type="text" id="ollamaUrlInput" value="http://localhost:11434" />
+            <button type="button" class="btn-secondary" id="refreshOllamaBtn">Detect Models</button>
+          </div>
+          <div id="ollamaModelsHint" class="label-hint"></div>
+        </div>
+
+        <div class="field field-cta-row">
+          <button type="button" class="btn-secondary" id="testConnBtn">Test Connection</button>
+          <span class="conn-status" id="connStatus"></span>
+        </div>
+      </div>
+
+      <div class="prompt-wrap">
+        <div class="prompt-head">
+          <label for="customPromptInput">System Instruction (Optional — leave default for autonomous Mode-1 analysis)</label>
+          <button type="button" class="btn-link" id="resetPromptBtn">Reset Default</button>
+        </div>
+        <textarea id="customPromptInput" rows="5" spellcheck="false"></textarea>
+      </div>
+    </section>
+
+    <!-- Collapsible MCP Health & Architecture Drawer -->
+    <section class="card drawer hidden" id="mcpDrawer">
+      <div class="drawer-head">
+        <div>
+          <h3>MCP Server &amp; Generic Broker Middle Interface</h3>
+          <p class="muted">Live inspection of the active MCP adapter and canonical tools exposed to the AI Agent.</p>
+        </div>
+        <button type="button" class="btn-ghost" id="closeMcpDrawerBtn">✕</button>
+      </div>
+      <div id="mcpHealthBody" class="mcp-health-body">Checking MCP server...</div>
+    </section>
+
+    <!-- Main Controls Card -->
+    <section class="card controls-card">
+      <form id="backtestForm" class="controls-grid">
+        <div class="field">
+          <label for="adapterSelect">MCP Data Adapter</label>
+          <select id="adapterSelect">
+            <option value="historical_mcp">Historical Replay MCP (1m Parquet)</option>
+            <option value="dhan_mcp">Dhan MCP (Live Switch Ready)</option>
+            <option value="kite_mcp">Zerodha Kite MCP (Live Switch Ready)</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="fromDateInput">From Date</label>
+          <input type="date" id="fromDateInput" value="2024-06-03" />
+        </div>
+
+        <div class="field">
+          <label for="toDateInput">To Date</label>
+          <input type="date" id="toDateInput" value="2024-06-14" />
+        </div>
+
+        <div class="field">
+          <label for="cadenceSelect">AI Checkpoints</label>
+          <select id="cadenceSelect">
+            <option value="09:30">Daily 09:30 IST</option>
+            <option value="09:30_13:00">Twice Daily (09:30 &amp; 13:00)</option>
+            <option value="hourly">Hourly (09:30–14:30)</option>
+            <option value="30m">Every 30m (09:30–14:30)</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="lotsInput">Lots</label>
+          <div class="stepper">
+            <button type="button" class="step-btn" id="lotsMinus">−</button>
+            <input type="number" id="lotsInput" value="1" min="1" max="100" />
+            <button type="button" class="step-btn" id="lotsPlus">+</button>
+          </div>
+        </div>
+
+        <div class="field field-cta">
+          <button type="submit" class="btn-primary" id="runBtn">Run Backtest</button>
+          <button type="button" class="btn-danger hidden" id="stopBtn">Stop</button>
+        </div>
+      </form>
+
+      <div class="subbar">
+        <div class="pill-group">
+          <span class="pill-label">Holding</span>
+          <div class="segmented" id="holdingSegment">
+            <button type="button" class="seg-btn active" data-value="intraday">Intraday (15:20)</button>
+            <button type="button" class="seg-btn" data-value="positional">Positional</button>
+          </div>
+        </div>
+
+        <div class="pill-group">
+          <span class="pill-label">News</span>
+          <div class="segmented" id="newsSegment">
+            <button type="button" class="seg-btn active" data-value="1">Calendar + Historical News</button>
+            <button type="button" class="seg-btn" data-value="0">Calendar Only</button>
+          </div>
+        </div>
+
+        <div class="pill-group">
+          <span class="pill-label">Slippage %</span>
+          <input type="number" id="slippageInput" class="mini-input" value="0.5" min="0" max="5" step="0.1" />
+        </div>
+
+        <div class="pill-group">
+          <span class="active-ai-badge" id="activeAiBadge">Brain: Free MCP Baseline</span>
+        </div>
+
+        <div class="subbar-actions">
+          <div class="ask-now-wrap">
+            <input type="datetime-local" id="askTimestampInput" value="2024-06-04T09:30" class="mini-dt" />
+            <button type="button" class="btn-secondary" id="askOnceBtn" title="Ask the AI for a single BUY/SELL/NO_TRADE + SL + Reasoning right now">Ask Signal Once</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Streaming Progress Bar -->
+      <div class="progress-wrap hidden" id="progressWrap">
+        <div class="progress-top">
+          <span id="progressText">Starting...</span>
+          <span id="progressPct">0%</span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="progressFill" style="width: 0%;"></div>
+        </div>
+      </div>
+
+      <div class="alert-banner hidden" id="errorBanner"></div>
+    </section>
+
+    <!-- Single-Signal Result Spotlight (shown after "Ask Signal Once") -->
+    <section class="card spotlight-card hidden" id="spotlightCard">
+      <div class="spotlight-head">
+        <div>
+          <span class="badge" id="spotBadge">NO_TRADE</span>
+          <strong id="spotTitle">—</strong>
+          <span class="muted" id="spotMeta"></span>
+        </div>
+        <button type="button" class="btn-ghost" id="closeSpotlightBtn">✕</button>
+      </div>
+      <div class="spotlight-grid">
+        <div class="spot-stat"><span>Option Action</span><strong id="spotAction">—</strong></div>
+        <div class="spot-stat"><span>Entry Premium</span><strong id="spotEntryPx">—</strong></div>
+        <div class="spot-stat"><span>Spot Stop Loss</span><strong id="spotSl">—</strong></div>
+        <div class="spot-stat"><span>Option SL / Target</span><strong id="spotOptSlTgt">—</strong></div>
+        <div class="spot-stat"><span>Confidence</span><strong id="spotConf">—</strong></div>
+      </div>
+      <div class="spot-reasoning" id="spotReasoning"></div>
+      <div class="spot-factors" id="spotFactors"></div>
+      <details class="trace-details">
+        <summary>View MCP Tool Calls &amp; Quant Calculations (<span id="spotTraceCount">0</span> calls)</summary>
+        <div id="spotTraceList" class="trace-list"></div>
+      </details>
+    </section>
+
+    <!-- KPI Strip -->
+    <section class="kpi-grid" id="kpiGrid">
+      <div class="kpi-card">
+        <span class="kpi-label">Net P&amp;L (After Charges)</span>
+        <strong class="kpi-value" id="kpiNetPnl">₹0</strong>
+        <span class="kpi-sub" id="kpiGrossSub">Gross: ₹0</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Win Rate</span>
+        <strong class="kpi-value" id="kpiWinRate">0%</strong>
+        <span class="kpi-sub" id="kpiWinSub">0W / 0L (0 trades)</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Signals Issued</span>
+        <strong class="kpi-value" id="kpiSignals">0</strong>
+        <span class="kpi-sub" id="kpiSignalsSub">0 BUY · 0 SELL · 0 NO_TRADE</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Profit Factor</span>
+        <strong class="kpi-value" id="kpiPF">0.00</strong>
+        <span class="kpi-sub" id="kpiExpSub">Expectancy: ₹0</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Max Drawdown</span>
+        <strong class="kpi-value negative" id="kpiMaxDd">₹0</strong>
+        <span class="kpi-sub" id="kpiAvgSub">Avg W: ₹0 · Avg L: ₹0</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Zerodha Charges &amp; Tokens</span>
+        <strong class="kpi-value" id="kpiCharges">₹0</strong>
+        <span class="kpi-sub" id="kpiTokensSub">0 in / 0 out tokens</span>
+      </div>
+    </section>
+
+    <!-- Charts Row -->
+    <section class="charts-grid">
+      <div class="card chart-card">
+        <div class="card-head">
+          <h3>Cumulative Net P&amp;L Curve</h3>
+          <span class="muted" id="equityMeta">Run a backtest to plot equity</span>
+        </div>
+        <div class="chart-box" id="equityChartBox">
+          <div class="empty-state">No trades simulated yet.</div>
+        </div>
+      </div>
+
+      <div class="card chart-card">
+        <div class="card-head">
+          <h3>1-Minute Trade Replay <span class="muted" id="replayTitle">(Click any trade row)</span></h3>
+          <span class="muted" id="replayLegend"></span>
+        </div>
+        <div class="chart-box" id="replayChartBox">
+          <div class="empty-state">Select a BUY or SELL trade below to inspect its 1-minute option curve, SL &amp; Target levels.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Ledger + MCP Brain Inspector Split -->
+    <section class="workspace-split">
+      <div class="card ledger-card">
+        <div class="card-head">
+          <h3>AI Signal &amp; Trade Ledger</h3>
+          <div class="filter-pills" id="ledgerFilters">
+            <button type="button" class="filter-btn active" data-filter="ALL">All</button>
+            <button type="button" class="filter-btn" data-filter="TRADES">Executed Trades</button>
+            <button type="button" class="filter-btn" data-filter="NO_TRADE">NO_TRADE</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="ledger-table">
+            <thead>
+              <tr>
+                <th>Time (IST)</th>
+                <th>Signal</th>
+                <th>Contract</th>
+                <th>SL / Target</th>
+                <th>Exit</th>
+                <th class="num">Net P&amp;L</th>
+                <th>AI Reasoning</th>
+              </tr>
+            </thead>
+            <tbody id="ledgerBody">
+              <tr><td colspan="7" class="empty-td">Click <strong>Run Backtest</strong> or <strong>Ask Signal Once</strong> to begin.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card inspector-card">
+        <div class="card-head">
+          <h3>MCP Brain &amp; Reasoning Inspector</h3>
+          <span class="muted" id="inspectorSub">Select any signal row</span>
+        </div>
+        <div id="inspectorBody" class="inspector-body">
+          <div class="empty-state">
+            Click any row in the ledger (including <strong>NO_TRADE</strong>) to inspect:
+            <ul>
+              <li>Why the AI issued <code>BUY</code>, <code>SELL</code>, or <code>NO_TRADE</code></li>
+              <li>Exact MCP tool calls (<code>get_option_chain</code>, <code>get_news_and_events</code>, <code>run_quant_calc</code>)</li>
+              <li>Stop Loss &amp; Target math computed at that exact minute</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
