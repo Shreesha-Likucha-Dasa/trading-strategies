@@ -510,17 +510,38 @@ function renderSymbolMenu(query) {
 }
 
 function bindEvents() {
+  el("syncBannerCloseBtn").addEventListener("click", () => el("syncStatusBanner").classList.add("hidden"));
+
   el("refreshDataBtn").addEventListener("click", async () => {
     const btn = el("refreshDataBtn");
     btn.disabled = true;
-    btn.textContent = "↻ Refreshing...";
+    btn.textContent = "↻ Syncing...";
+    hideError();
+    el("syncStatusBanner").classList.add("hidden");
+    updateSyncProgressUI(5, "Checking local Bhavcopy folder...");
     try {
-      const res = await fetch("/api/meta");
-      const meta = await res.json();
-      applyMeta(meta, true);
+      const startRes = await fetch("/api/refresh_sync_start", { method: "POST", body: "{}" });
+      let job = await startRes.json();
+      if (!startRes.ok || job.error) throw new Error(job.error || "Sync start failed");
+
+      while (job.status === "running") {
+        updateSyncProgressUI(job.pct, job.message);
+        await new Promise((r) => setTimeout(r, 250));
+        const stRes = await fetch(`/api/refresh_sync_status?job_id=${encodeURIComponent(job.job_id)}`);
+        job = await stRes.json();
+        if (!stRes.ok || job.status === "error" || job.error) {
+          throw new Error(job.error || "Sync failed");
+        }
+      }
+
+      const payload = job.result || {};
+      if (payload.meta) applyMeta(payload.meta, true);
+      const sync = payload.sync || {};
+      showSyncBanner(sync.status || "info", sync.summary || "Folder refreshed.");
     } catch (err) {
-      showError("Failed to refresh Bhavcopy folder: " + err.message);
+      showError("Failed to refresh/sync Bhavcopy folder: " + err.message);
     } finally {
+      el("syncProgressCard").classList.add("hidden");
       btn.disabled = false;
       btn.textContent = "↻ Refresh";
     }
@@ -663,6 +684,26 @@ function bindEvents() {
 
 function showError(msg) { el("errorBanner").textContent = msg; el("errorBanner").classList.remove("hidden"); }
 function hideError() { el("errorBanner").classList.add("hidden"); }
+
+function showSyncBanner(status, text) {
+  const b = el("syncStatusBanner");
+  b.className = "sync-banner";
+  if (!text) {
+    b.classList.add("hidden");
+    return;
+  }
+  const cls = status === "downloaded" ? "ok" : ((status === "offline" || status === "partial") ? "warn" : "info");
+  b.classList.add(cls);
+  el("syncStatusText").textContent = text;
+}
+
+function updateSyncProgressUI(pct, msg) {
+  const clamped = Math.max(0, Math.min(100, Math.round(Number(pct || 0))));
+  el("syncProgressCard").classList.remove("hidden");
+  el("syncProgressPct").textContent = `${clamped}% complete`;
+  el("syncProgressFill").style.width = `${clamped}%`;
+  el("syncProgressSub").textContent = msg || "Checking NSE archives...";
+}
 
 function updateProgressUI(pct, msg) {
   const clamped = Math.max(0, Math.min(100, Math.round(Number(pct || 0))));

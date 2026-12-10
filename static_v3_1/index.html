@@ -19,7 +19,7 @@
 
       <div class="source-wrap">
         <div class="source-pill" id="sourceSummary">Loading Bhavcopy...</div>
-        <button type="button" class="btn-ghost" id="refreshDataBtn" title="Re-scan folder for newly downloaded Bhavcopy data">↻ Refresh</button>
+        <button type="button" class="btn-ghost" id="refreshDataBtn" title="Re-scan folder and download missing NSE F&amp;O Bhavcopy days up to today">↻ Refresh</button>
         <button type="button" class="btn-ghost" id="togglePathBtn">Change Folder</button>
       </div>
     </header>
@@ -314,6 +314,22 @@
         <div class="progress-fill" id="progressFill" style="width: 0%"></div>
       </div>
       <div class="progress-sub" id="progressSub">Preparing Bhavcopy data...</div>
+    </div>
+
+    <div class="card progress-card hidden" id="syncProgressCard">
+      <div class="progress-head">
+        <span class="progress-title" id="syncProgressTitle">Syncing NSE F&amp;O Bhavcopy...</span>
+        <span class="progress-pct" id="syncProgressPct">0% complete</span>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill" id="syncProgressFill" style="width: 0%"></div>
+      </div>
+      <div class="progress-sub" id="syncProgressSub">Checking latest available Bhavcopy date...</div>
+    </div>
+
+    <div class="sync-banner hidden" id="syncStatusBanner">
+      <span id="syncStatusText"></span>
+      <button type="button" class="sync-close" id="syncBannerCloseBtn" aria-label="Dismiss">×</button>
     </div>
 
     <div class="alert hidden" id="errorBanner"></div>

@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Straddle Signal Engine · Live Verdict &amp; 2021–2026 Proof</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="page">
+    <!-- Top Header (Matches V3.1 calm hierarchy) -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">ΔS</div>
+        <div>
+          <h1>Straddle Signal Engine</h1>
+          <p class="subtitle">ATM Straddle Trade Verdict &amp; 2021–2026 Historical Validation</p>
+        </div>
+      </div>
+
+      <div class="source-wrap">
+        <div class="source-pill" id="sourceSummary">Connecting to local data...</div>
+        <button type="button" class="btn-ghost" id="refreshDataBtn" title="Check folder and download missing NSE F&amp;O Bhavcopy days up to today">↻ Refresh &amp; Sync NSE</button>
+        <button type="button" class="btn-ghost" id="togglePathBtn" title="Choose a different Bhavcopy folder">Change Folder</button>
+      </div>
+    </header>
+
+    <section class="path-drawer hidden" id="pathDrawer">
+      <form id="pathForm" class="path-form">
+        <label for="bhavPathInput">Bhavcopy Folder Path</label>
+        <input type="text" id="bhavPathInput" placeholder="e.g. nse_fo_bhavcopy" autocomplete="off" />
+        <button type="submit" class="btn-secondary">Load Folder</button>
+        <button type="button" class="btn-ghost" id="cancelPathBtn">Cancel</button>
+      </form>
+      <div class="path-error hidden" id="pathError"></div>
+    </section>
+
+    <!-- Primary Mode Tabs -->
+    <nav class="tab-bar" id="modeSegment" aria-label="Workspace Mode">
+      <button type="button" class="tab-btn active" data-mode="live">
+        <span class="tab-title">1. Live Signal</span>
+        <span class="tab-desc">Get GO AHEAD or NO TRADE on latest snapshot</span>
+      </button>
+      <button type="button" class="tab-btn" data-mode="backtest">
+        <span class="tab-title">2. 2021–2026 Backtest</span>
+        <span class="tab-desc">Verify win rate &amp; net P&amp;L lift on history</span>
+      </button>
+    </nav>
+
+    <div class="card progress-card hidden" id="syncProgressCard">
+      <div class="progress-head">
+        <span class="progress-title" id="syncProgressTitle">Syncing NSE F&amp;O Bhavcopy...</span>
+        <span class="progress-pct" id="syncProgressPct">0%</span>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill" id="syncProgressFill" style="width: 0%"></div>
+      </div>
+      <div class="progress-sub" id="syncProgressSub">Checking latest available Bhavcopy date...</div>
+    </div>
+
+    <div class="sync-banner hidden" id="syncStatusBanner">
+      <span id="syncStatusText"></span>
+      <button type="button" class="sync-close" id="syncBannerCloseBtn" aria-label="Dismiss">×</button>
+    </div>
+
+    <div class="alert hidden" id="errorBanner"></div>
+
+    <!-- ================================================================== -->
+    <!-- TAB 1: LIVE SIGNAL                                                  -->
+    <!-- ================================================================== -->
+    <section id="liveSection">
+      <section class="card controls-card">
+        <form id="liveForm" class="live-controls-grid">
+          <div class="field">
+            <label for="liveSymbolInput">
+              <span>
+                Stock
+                <span class="tip" tabindex="0" data-tip="Search NIFTY or any NSE F&amp;O stock from your Bhavcopy folder. Use Scan Top 40 F&amp;O on the right to rank the whole liquid market at once.">?</span>
+              </span>
+              <span class="label-hint combo-badge" id="liveSymTag">Index</span>
+            </label>
+            <div class="combo" id="liveSymbolCombo">
+              <input
+                type="text"
+                id="liveSymbolInput"
+                value="NIFTY"
+                placeholder="Type NIFTY, RELIANCE, INFY..."
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <div class="combo-menu hidden" id="liveSymbolMenu"></div>
+            </div>
+          </div>
+
+          <div class="field">
+            <label>
+              <span>
+                Strategy Focus
+                <span class="tip" tabindex="0" data-tip="Auto Best compares Long vs Short scores and picks the stronger edge. Long buys ATM CE+PE (wins on big breakouts/pre-earnings vega). Short sells ATM CE+PE (wins on range-bound theta decay).">?</span>
+              </span>
+            </label>
+            <div class="segmented full-seg" id="liveStrategySeg">
+              <button type="button" class="seg-btn active" data-val="auto">Auto Best</button>
+              <button type="button" class="seg-btn" data-val="long">Long</button>
+              <button type="button" class="seg-btn" data-val="short">Short</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="liveThreshSlider">
+              <span>
+                Min Score
+                <span class="tip" tabindex="0" data-tip="Confidence score from 0 to 100. Setups scoring below this minimum show NO TRADE to protect capital. Moving the slider updates the verdict immediately.">?</span>
+              </span>
+              <span class="thresh-pill" id="liveThreshVal">78</span>
+            </label>
+            <div class="slider-wrap">
+              <input type="range" id="liveThreshSlider" min="50" max="95" step="1" value="78" />
+              <div class="slider-ticks"><span>50 (Loose)</span><span>75</span><span>95 (Strict)</span></div>
+            </div>
+          </div>
+
+          <div class="field field-actions">
+            <label class="sr-label">Actions</label>
+            <div class="action-pair">
+              <button type="submit" class="btn-primary" id="liveRunBtn">Check Stock</button>
+              <button type="button" class="btn-secondary-accent" id="liveScanBtn" title="Rank top 40 most liquid F&amp;O names by score">Scan Top 40 F&amp;O</button>
+            </div>
+          </div>
+        </form>
+
+        <div class="live-submeta">
+          <div class="quick-picks">
+            <span class="quick-lbl">Quick Check:</span>
+            <button type="button" class="quick-chip" data-sym="NIFTY">NIFTY</button>
+            <button type="button" class="quick-chip" data-sym="RELIANCE">RELIANCE</button>
+            <button type="button" class="quick-chip" data-sym="HDFCBANK">HDFCBANK</button>
+            <button type="button" class="quick-chip" data-sym="INFY">INFY</button>
+            <button type="button" class="quick-chip" data-sym="TCS">TCS</button>
+            <span class="snapshot-tag" id="liveSnapshotTag">Latest Bhavcopy: —</span>
+          </div>
+
+          <label class="inline-check">
+            <input type="checkbox" id="liveNewsToggle" checked />
+            <span>Check Live Ban, Earnings &amp; News</span>
+            <span class="tip" tabindex="0" data-tip="When checked, pulls NSE F&amp;O Ban list, upcoming quarterly results dates, and Google/Yahoo news (30-min cached). Uncheck for instant offline Bhavcopy scoring.">?</span>
+          </label>
+        </div>
+      </section>
+
+      <!-- Active Progress Bar (Visible ONLY during live check / scan) -->
+      <div class="card progress-card hidden" id="liveProgressCard">
+        <div class="progress-head">
+          <span class="progress-title" id="liveProgressTitle">Checking...</span>
+          <span class="progress-pct" id="liveProgressPct">0%</span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="liveProgressFill" style="width: 0%"></div>
+        </div>
+        <div class="progress-sub" id="liveProgressSub">Preparing Bhavcopy metrics...</div>
+      </div>
+
+      <!-- Clean Onboarding Guide (Visible until first check or scan) -->
+      <section class="card onboarding-card" id="liveIdleHint">
+        <div class="onboard-head">
+          <div>
+            <h2>How to Use Live Signal</h2>
+            <p>Each button answers one question: is today's ATM Straddle mispriced enough to risk capital, or should you stand aside?</p>
+          </div>
+          <div class="onboard-cta">
+            <button type="button" class="btn-primary" id="quickCheckNiftyBtn">Check NIFTY Now</button>
+            <button type="button" class="btn-secondary" id="quickScanBtn">Scan Top 40 F&amp;O</button>
+          </div>
+        </div>
+        <div class="guide-steps">
+          <div class="guide-step">
+            <span class="step-num">1</span>
+            <div>
+              <strong>Check Stock vs. Scan Top 40 F&amp;O</strong>
+              <p><strong>Check Stock</strong> scores the single symbol selected above. <strong>Scan Top 40 F&amp;O</strong> ranks today's 40 most liquid F&amp;O names so only passing setups surface.</p>
+            </div>
+          </div>
+          <div class="guide-step">
+            <span class="step-num">2</span>
+            <div>
+              <strong>GO AHEAD vs. NO TRADE</strong>
+              <p>A trade gets <strong>GO AHEAD</strong> only if it has zero hard vetoes (NSE F&amp;O ban / imminent earnings) and clears your <strong>Min Score</strong> threshold.</p>
+            </div>
+          </div>
+          <div class="guide-step">
+            <span class="step-num">3</span>
+            <div>
+              <strong>Exact Trade Plan &amp; Research</strong>
+              <p>Every <strong>GO AHEAD</strong> verdict prints exact ATM strike, optimal DTE expiry, IV/HV metrics, and exit stops. Expand Research Breakdown to verify the 5 pillars.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Hero Verdict Card -->
+      <section class="card hero-card hidden" id="liveHeroCard">
+        <div class="hero-main">
+          <div class="hero-gauge-col">
+            <div class="gauge-wrap" id="liveGaugeWrap"></div>
+          </div>
+
+          <div class="hero-info-col">
+            <div class="hero-verdict-row">
+              <span class="verdict-badge" id="liveVerdictBadge">NO TRADE · WAIT</span>
+              <span class="mandate-pill hidden" id="liveMandatePill"></span>
+            </div>
+
+            <div class="hero-title-row">
+              <h2 id="liveHeroTitle">NIFTY · —</h2>
+              <span class="hero-date" id="liveHeroDate">—</span>
+            </div>
+
+            <p class="hero-reason" id="liveHeroSub">—</p>
+
+            <!-- Minimal Execution Strip (visible ONLY when GO AHEAD) -->
+            <div class="exec-strip hidden" id="liveExecStrip">
+              <div class="exec-item">
+                <span class="exec-k">ATM Strike <span class="tip" tabindex="0" data-tip="At-The-Money strike closest to spot price where both Call (CE) and Put (PE) legs are traded.">?</span></span>
+                <strong class="exec-v" id="execStrike">—</strong>
+              </div>
+              <div class="exec-item">
+                <span class="exec-k">Target Expiry <span class="tip" tabindex="0" data-tip="Long favors 20–35 calendar DTE (avoids expiry-week theta cliff). Short favors 7–15 DTE sweet spot.">?</span></span>
+                <strong class="exec-v" id="execExpiry">—</strong>
+              </div>
+              <div class="exec-item">
+                <span class="exec-k">IVP &amp; IV/HV <span class="tip" tabindex="0" data-tip="IVP = 252-day Implied Volatility Percentile (low is cheap for Long; high is rich for Short). IV/HV compares option IV against 20-day realized movement.">?</span></span>
+                <strong class="exec-v" id="execIvHv">—</strong>
+              </div>
+              <div class="exec-item exec-exit">
+                <span class="exec-k">Exit Rules <span class="tip" tabindex="0" data-tip="Pre-defined stop loss, breakeven lock, trailing stop, profit target, and hard time cutoff.">?</span></span>
+                <strong class="exec-v" id="execFormula">—</strong>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="hero-dossier-bar">
+          <button type="button" class="dossier-toggle" id="dossierToggleBtn">
+            Inspect Deep Research Breakdown ▾
+          </button>
+          <span class="dossier-hint" id="dossierMetaHint">5 Quantitative &amp; Live Catalyst Pillars (click to inspect)</span>
+        </div>
+
+        <div class="dossier-body hidden" id="liveDossierBody">
+          <div class="dossier-grid">
+            <div class="dossier-panel">
+              <h3>Conviction Score Breakdown</h3>
+              <div class="pillar-list" id="livePillarList"></div>
+              <div class="veto-list" id="liveVetoList"></div>
+            </div>
+
+            <div class="dossier-panel">
+              <h3>Live Catalyst, NSE Calendar &amp; News Research</h3>
+              <div class="catalyst-meta" id="liveCatalystMeta"></div>
+              <div class="gemini-box hidden" id="liveGeminiBox"></div>
+              <ul class="news-list" id="liveNewsList"></ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Scan Top Liquid F&O Results -->
+      <section class="card table-card hidden" id="scanResultsCard">
+        <div class="card-head">
+          <div>
+            <h2 id="scanCardTitle">High-Conviction Opportunities</h2>
+            <span class="card-meta" id="scanCardMeta">Click any row below to load its full Score Gauge &amp; Research Dossier</span>
+          </div>
+          <button type="button" class="btn-secondary hidden" id="toggleRunnerUpsBtn">Show Top 5 Runner-Ups</button>
+        </div>
+
+        <div class="serene-empty hidden" id="scanEmptyCard">
+          <strong id="scanEmptyTitle">0 stocks pass Score ≥ 78 today — Standing aside protects capital</strong>
+          <p>Click <em>Show Top 5 Runner-Ups</em> to inspect the highest scoring stocks today, or adjust your <strong>Min Score</strong> slider.</p>
+        </div>
+
+        <div class="table-scroll" id="scanTableWrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Symbol</th>
+                <th>Verdict</th>
+                <th class="num">Score</th>
+                <th class="num">Spot / ATM</th>
+                <th>Expiry (DTE)</th>
+                <th class="num">Straddle %</th>
+                <th class="num">IVP (252d)</th>
+                <th class="num">IV / HV20</th>
+                <th class="num">Implied/Realized</th>
+                <th>Catalyst / Edge</th>
+              </tr>
+            </thead>
+            <tbody id="scanTableBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+
+    <!-- ================================================================== -->
+    <!-- TAB 2: 2021–2026 BACKTEST                                           -->
+    <!-- ================================================================== -->
+    <section id="backtestSection" class="hidden">
+      <section class="card controls-card">
+        <form id="backtestForm" class="bt-controls-grid">
+          <div class="field">
+            <label for="btSymbolInput">
+              <span>
+                Stock / Batch
+                <span class="tip" tabindex="0" data-tip="Pick a single symbol (e.g. NIFTY), ALL NIFTY 50, or ALL F&amp;O stocks to validate across historical checkpoints.">?</span>
+              </span>
+              <span class="label-hint combo-badge" id="btSymTag">Batch</span>
+            </label>
+            <div class="combo" id="btSymbolCombo">
+              <input
+                type="text"
+                id="btSymbolInput"
+                value="ALL NIFTY 50"
+                placeholder="Search NIFTY, ALL NIFTY 50, ALL F&amp;O..."
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <div class="combo-menu hidden" id="btSymbolMenu"></div>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="btFromMonth">From</label>
+            <select id="btFromMonth"></select>
+          </div>
+
+          <div class="field">
+            <label for="btToMonth">To</label>
+            <select id="btToMonth"></select>
+          </div>
+
+          <div class="field">
+            <label for="btStrategySelect">
+              <span>Strategy <span class="tip" tabindex="0" data-tip="Long Straddle buys volatility with 3-Trigger Dynamic Exit. Short Straddle sells volatility with SL + Whipsaw MTC + 40% target.">?</span></span>
+            </label>
+            <select id="btStrategySelect">
+              <option value="long" selected>Long Straddle</option>
+              <option value="short">Short Straddle</option>
+              <option value="auto">Auto Best</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="btExitModeSelect">
+              <span>Exit Rule <span class="tip" tabindex="0" data-tip="3-Trigger Dynamic Exit cuts losing setups early (-25% SL, breakeven lock +2% at +15%, 12% trail, +40%/IVP75 target, time cutoff). Hold to Expiry keeps straddles until expiration.">?</span></span>
+            </label>
+            <select id="btExitModeSelect">
+              <option value="dynamic" selected>Dynamic Exit</option>
+              <option value="expiry">Hold to Expiry</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="btLotsInput">Lots</label>
+            <div class="stepper">
+              <button type="button" class="step-btn" id="btLotsMinus">−</button>
+              <input type="number" id="btLotsInput" value="1" min="1" max="500" />
+              <button type="button" class="step-btn" id="btLotsPlus">+</button>
+            </div>
+          </div>
+
+          <div class="field field-cta">
+            <label class="sr-label">Run</label>
+            <button type="submit" class="btn-primary" id="btRunBtn">Run Backtest</button>
+          </div>
+        </form>
+
+        <div class="subbar">
+          <div class="pill-group">
+            <span class="pill-label">Quick Scope:</span>
+            <div class="segmented" id="btScopeSeg">
+              <button type="button" class="seg-btn" data-val="single">Single Stock</button>
+              <button type="button" class="seg-btn active" data-val="nifty50">All NIFTY 50</button>
+              <button type="button" class="seg-btn" data-val="all_stocks">All F&amp;O</button>
+            </div>
+          </div>
+
+          <div class="pill-group threshold-group">
+            <span class="pill-label">
+              Score Filter:
+              <span class="tip" tabindex="0" data-tip="Slide after running to instantly compare taking ONLY trades ≥ Threshold vs. taking ALL unfiltered trades — no re-run required.">?</span>
+            </span>
+            <input type="range" id="btThreshSlider" min="0" max="95" step="1" value="75" />
+            <span class="thresh-pill" id="btThreshVal">75</span>
+            <span class="pill-label" style="font-size:11px;color:var(--text-soft);">Instant re-filter</span>
+          </div>
+        </div>
+      </section>
+
+      <div class="card progress-card hidden" id="btProgressCard">
+        <div class="progress-head">
+          <span class="progress-title" id="btProgressTitle">Running 2021–2026 validation...</span>
+          <span class="progress-pct" id="btProgressPct">0%</span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="btProgressFill" style="width: 0%"></div>
+        </div>
+        <div class="progress-sub" id="btProgressSub">Computing strictly causal scores...</div>
+      </div>
+
+      <section class="card onboarding-card" id="btIdleHint">
+        <div class="onboard-head">
+          <div>
+            <h2>Prove Strategy Edge on Real 2021–2026 Data</h2>
+            <p>Tests purely backward-looking scores (zero look-ahead bias) with full Zerodha F&amp;O charges deducted.</p>
+          </div>
+          <button type="button" class="btn-primary" id="quickRunBtBtn">Run NIFTY 50 Proof</button>
+        </div>
+      </section>
+
+      <main id="btResultsArea" class="hidden">
+        <section class="kpi-grid">
+          <div class="card kpi">
+            <div class="kpi-label">Signal Net P&amp;L (After Charges)</div>
+            <div class="kpi-value" id="btKpiNet">—</div>
+            <div class="kpi-sub" id="btKpiNetSub">—</div>
+            <div class="kpi-split" id="btKpiNetDelta"></div>
+          </div>
+
+          <div class="card kpi">
+            <div class="kpi-label">Signal Win Rate %</div>
+            <div class="kpi-value" id="btKpiWr">—</div>
+            <div class="kpi-sub" id="btKpiWrLift">—</div>
+            <div class="kpi-split" id="btKpiHitsMisses"></div>
+          </div>
+
+          <div class="card kpi">
+            <div class="kpi-label">
+              Expectancy &amp; Profit Factor
+              <span class="tip" tabindex="0" data-tip="Expectancy = average net ₹ profit/loss per trade. Profit Factor = Total Wins ÷ Total Losses (>1.0 is profitable).">?</span>
+            </div>
+            <div class="kpi-value" id="btKpiExp">—</div>
+            <div class="kpi-sub" id="btKpiPf">—</div>
+            <div class="kpi-split" id="btKpiWinLossSum"></div>
+          </div>
+
+          <div class="card kpi">
+            <div class="kpi-label">
+              Max Drawdown &amp; Capital Saved
+              <span class="tip" tabindex="0" data-tip="Capital Saved = sum of losing trades avoided because the Conviction Score fell below your threshold (NO TRADE).">?</span>
+            </div>
+            <div class="kpi-value" id="btKpiDd">—</div>
+            <div class="kpi-sub" id="btKpiSaved">—</div>
+            <div class="kpi-split" id="btKpiSavedNote"></div>
+          </div>
+        </section>
+
+        <section class="mid-grid bt-mid-grid">
+          <div class="card chart-card">
+            <div class="card-head">
+              <div>
+                <h2>Cumulative Net P&amp;L (Filtered vs. Unfiltered)</h2>
+                <span class="card-meta" id="btChartMeta">—</span>
+              </div>
+              <div class="chart-legend">
+                <span><span class="legend-dot" style="background:#059669;"></span>Score ≥ Threshold</span>
+                <span><span class="legend-dot" style="background:#9ca3af;"></span>All Trades (Baseline)</span>
+              </div>
+            </div>
+            <div class="chart-wrap" id="btEquityWrap"></div>
+          </div>
+
+          <div class="card chart-card">
+            <div class="card-head">
+              <div>
+                <h2>
+                  Score Calibration &amp; IS / OOS Split
+                  <span class="tip" tabindex="0" data-tip="Left bars prove whether higher scores win more often. Bottom compares 2021–2024 In-Sample vs 2025–2026 unseen Out-of-Sample years.">?</span>
+                </h2>
+                <span class="card-meta">Win Rate % by Score Bucket</span>
+              </div>
+            </div>
+            <div class="calib-wrap" id="btCalibWrap"></div>
+            <div class="is-oos-strip" id="btIsOosStrip"></div>
+          </div>
+        </section>
+
+        <section class="card table-card">
+          <div class="card-head">
+            <div>
+              <h2>Historic Prediction Hit &amp; Miss Log</h2>
+              <span class="card-meta" id="btLogMeta">Click any trade row to inspect historic volatility, squeeze, and Zerodha cost breakdown</span>
+            </div>
+            <div class="table-actions">
+              <input type="text" id="btLogSearch" class="batch-search" placeholder="Filter symbol..." autocomplete="off" />
+              <button type="button" class="btn-excel" id="btExportExcelBtn">⬇ Export Excel</button>
+            </div>
+          </div>
+
+          <div class="filter-pills" id="btFilterPills">
+            <button type="button" class="f-pill active" data-f="passed">Passed Threshold</button>
+            <button type="button" class="f-pill" data-f="all">All</button>
+            <button type="button" class="f-pill" data-f="hits">Hits Only</button>
+            <button type="button" class="f-pill" data-f="misses">Misses Only</button>
+            <button type="button" class="f-pill" data-f="long">Long</button>
+            <button type="button" class="f-pill" data-f="short">Short</button>
+            <button type="button" class="f-pill" data-f="filtered_out">Filtered Out (No Trade)</button>
+          </div>
+
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Symbol</th>
+                  <th>Predicted Signal</th>
+                  <th class="num">Score</th>
+                  <th>Strike / Expiry</th>
+                  <th class="num">Entry Debit/Credit</th>
+                  <th class="num">Peak MTM %</th>
+                  <th>Exit Date &amp; Reason</th>
+                  <th class="num">Net P&amp;L</th>
+                  <th>Outcome</th>
+                </tr>
+              </thead>
+              <tbody id="btTableBody"></tbody>
+            </table>
+          </div>
+        </section>
+      </main>
+    </section>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
