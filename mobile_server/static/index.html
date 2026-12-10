@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Trading Apps Launcher</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --card: #111827;
+      --card-hover: #172033;
+      --border: #1e293b;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #f87171;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: radial-gradient(circle at top, #172554 0%, var(--bg) 52%);
+      color: var(--text);
+      padding: 20px 16px 40px;
+    }
+    .wrap {
+      max-width: 780px;
+      margin: 0 auto;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .sub {
+      font-size: 13px;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .btn {
+      border: 1px solid #334155;
+      background: #0f172a;
+      color: var(--text);
+      padding: 8px 13px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .btn:hover { background: #1e293b; }
+    .btn-primary {
+      background: var(--accent);
+      color: #082f49;
+      border-color: transparent;
+    }
+    .btn-primary:hover { background: #0ea5e9; }
+    .btn-danger {
+      border-color: rgba(248, 113, 113, 0.35);
+      color: #fca5a5;
+    }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: rgba(15, 23, 42, 0.75);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 14px;
+      margin-bottom: 16px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+      color: var(--text);
+      font-weight: 500;
+    }
+    .cards {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 14px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 18px 18px 16px;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .card:hover {
+      border-color: #334155;
+      background: var(--card-hover);
+    }
+    .card-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 10px;
+    }
+    .app-title {
+      font-size: 17px;
+      font-weight: 700;
+      margin: 0 0 4px;
+    }
+    .app-sub {
+      font-size: 13px;
+      color: var(--muted);
+      margin: 0;
+    }
+    .badge {
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      white-space: nowrap;
+    }
+    .badge-stopped { background: rgba(148, 163, 184, 0.15); color: #cbd5e1; }
+    .badge-starting { background: rgba(245, 158, 11, 0.18); color: var(--amber); }
+    .badge-running { background: rgba(34, 197, 94, 0.18); color: var(--green); }
+    .badge-error { background: rgba(248, 113, 113, 0.18); color: var(--red); }
+    .meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 14px;
+    }
+    .card-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .err-box {
+      margin-top: 10px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: rgba(248, 113, 113, 0.1);
+      border: 1px solid rgba(248, 113, 113, 0.28);
+      color: #fecaca;
+      font-size: 12px;
+      font-family: ui-monospace, monospace;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    footer {
+      margin-top: 18px;
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    code {
+      background: #0f172a;
+      padding: 2px 6px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      color: #cbd5e1;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>Trading Apps Server</h1>
+        <div class="sub">Lightweight on-demand launcher — click an app to start and open it.</div>
+      </div>
+      <div class="header-actions">
+        <button class="btn btn-danger" id="stopAllBtn" type="button">Stop All</button>
+        <a class="btn" id="logoutBtn" href="/logout">Lock</a>
+      </div>
+    </header>
+
+    <div class="toolbar">
+      <label class="toggle">
+        <input type="checkbox" id="singleAppMode" checked />
+        <span>Single-App Mode (auto-stop the other app to save phone RAM)</span>
+      </label>
+      <span id="memInfo">Memory: --</span>
+    </div>
+
+    <div class="cards" id="cards"></div>
+
+    <footer>
+      <span id="tunnelInfo">Remote tunnel: checking...</span>
+      <span id="statusMsg">Ready</span>
+    </footer>
+  </div>
+
+  <script>
+    const cardsEl = document.getElementById("cards");
+    const memEl = document.getElementById("memInfo");
+    const tunnelEl = document.getElementById("tunnelInfo");
+    const statusMsgEl = document.getElementById("statusMsg");
+    const singleAppEl = document.getElementById("singleAppMode");
+    const stopAllBtn = document.getElementById("stopAllBtn");
+    const logoutBtn = document.getElementById("logoutBtn");
+
+    let busyApp = null;
+    let pollTimer = null;
+
+    function fmtUptime(sec) {
+      if (!sec || sec <= 0) return "--";
+      if (sec < 60) return `${sec}s`;
+      const m = Math.floor(sec / 60);
+      const s = sec % 60;
+      if (m < 60) return `${m}m ${s}s`;
+      return `${Math.floor(m / 60)}h ${m % 60}m`;
+    }
+
+    function esc(str) {
+      return String(str || "").replace(/[&<>"']/g, (c) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[c]));
+    }
+
+    async function fetchStatus() {
+      const res = await fetch("/launcher/api/status", { cache: "no-store" });
+      if (res.status === 401) {
+        window.location.href = "/login";
+        return null;
+      }
+      return res.json();
+    }
+
+    function render(data) {
+      if (!data) return;
+      if (!data.auth_enabled) {
+        logoutBtn.style.display = "none";
+      }
+      const m = data.memory || {};
+      if (m.MemTotal) {
+        const avail = m.MemAvailable != null ? `${Math.round(m.MemAvailable)} MB free` : "";
+        memEl.textContent = `Phone RAM: ${Math.round(m.MemTotal)} MB total${avail ? " / " + avail : ""}`;
+      }
+      tunnelEl.innerHTML = data.tunnel_url
+        ? `Remote HTTPS: <code>${esc(data.tunnel_url)}</code>`
+        : `Local server active`;
+
+      cardsEl.innerHTML = data.apps.map((app) => {
+        const isRunning = app.state === "running";
+        const isStarting = app.state === "starting" || busyApp === app.id;
+        const badgeCls = isStarting ? "badge-starting" : `badge-${app.state}`;
+        const badgeTxt = isStarting ? "starting..." : app.state;
+        const primaryLabel = isRunning
+          ? "Open App"
+          : (isStarting ? "Starting..." : "Start & Open");
+        const errHtml = app.last_error
+          ? `<div class="err-box">${esc(app.last_error)}</div>`
+          : "";
+        return `
+          <div class="card">
+            <div class="card-top">
+              <div>
+                <div class="app-title">${esc(app.name)}</div>
+                <p class="app-sub">${esc(app.subtitle)}</p>
+              </div>
+              <span class="badge ${badgeCls}">${esc(badgeTxt)}</span>
+            </div>
+            <div class="meta-row">
+              <span>Port: <code>${app.port}</code></span>
+              <span>RAM: <strong>${app.rss_mb != null ? app.rss_mb + " MB" : "--"}</strong></span>
+              <span>Uptime: <strong>${fmtUptime(app.uptime_sec)}</strong></span>
+            </div>
+            <div class="card-actions">
+              <button class="btn btn-primary" data-action="launch" data-app="${esc(app.id)}" ${isStarting ? "disabled" : ""}>
+                ${esc(primaryLabel)}
+              </button>
+              ${(isRunning || app.state === "starting") ? `<button class="btn btn-danger" data-action="stop" data-app="${esc(app.id)}">Stop</button>` : ""}
+            </div>
+            ${errHtml}
+          </div>
+        `;
+      }).join("");
+    }
+
+    async function launchAndOpen(appId) {
+      busyApp = appId;
+      statusMsgEl.textContent = `Starting ${appId}...`;
+      try {
+        const res = await fetch("/launcher/api/start", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ app: appId, stop_others: singleAppEl.checked }),
+        });
+        const payload = await res.json();
+        if (payload.snapshot) render(payload.snapshot);
+
+        // Poll until the backend HTTP server responds ready (up to 90s)
+        const deadline = Date.now() + 90000;
+        while (Date.now() < deadline) {
+          const snap = await fetchStatus();
+          render(snap);
+          const found = (snap.apps || []).find((a) => a.id === appId);
+          if (found && found.state === "running") {
+            busyApp = null;
+            statusMsgEl.textContent = `Opening ${found.name}...`;
+            window.location.href = found.prefix + "/";
+            return;
+          }
+          if (found && found.state === "error") {
+            busyApp = null;
+            statusMsgEl.textContent = `Failed to start ${found.name}`;
+            return;
+          }
+          await new Promise((r) => setTimeout(r, 800));
+        }
+        busyApp = null;
+        statusMsgEl.textContent = "Startup timed out; check status.";
+      } catch (err) {
+        busyApp = null;
+        statusMsgEl.textContent = "Error: " + err.message;
+      }
+    }
+
+    async function stopApp(appId) {
+      statusMsgEl.textContent = `Stopping ${appId}...`;
+      const res = await fetch("/launcher/api/stop", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ app: appId }),
+      });
+      const payload = await res.json();
+      if (payload.snapshot) render(payload.snapshot);
+      statusMsgEl.textContent = "Ready";
+    }
+
+    cardsEl.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-action]");
+      if (!btn) return;
+      const action = btn.getAttribute("data-action");
+      const appId = btn.getAttribute("data-app");
+      if (action === "launch") launchAndOpen(appId);
+      if (action === "stop") stopApp(appId);
+    });
+
+    stopAllBtn.addEventListener("click", async () => {
+      statusMsgEl.textContent = "Stopping all apps...";
+      const res = await fetch("/launcher/api/stop_all", { method: "POST", body: "{}" });
+      const payload = await res.json();
+      if (payload.snapshot) render(payload.snapshot);
+      statusMsgEl.textContent = "All apps stopped";
+    });
+
+    async function refreshLoop() {
+      try {
+        const snap = await fetchStatus();
+        if (snap) render(snap);
+      } catch (_) {}
+      pollTimer = setTimeout(refreshLoop, 3000);
+    }
+
+    (async () => {
+      const snap = await fetchStatus();
+      if (snap) render(snap);
+      const params = new URLSearchParams(window.location.search);
+      const autostart = params.get("autostart");
+      if (autostart === "v3_1" || autostart === "signal") {
+        history.replaceState(null, "", "/");
+        launchAndOpen(autostart);
+      }
+      pollTimer = setTimeout(refreshLoop, 3000);
+    })();
+  </script>
+</body>
+</html>

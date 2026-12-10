@@ -1,6 +1,6 @@
-# NSE F&O Options Simulator & Strategy Lab (V1 · V2 · V3 · All-Weather)
+# NSE F&O Options Simulator & Strategy Lab
 
-A pure-Python NSE F&O Bhavcopy backtesting suite and multi-version web visualizer featuring exact **Zerodha 2026 brokerage & statutory taxes**, persistent SQLite caching, Black-Scholes IV/IVP/HV20 analytics, V3 **MFE Profit Lock + SL-Triggered Phoenix Recovery** for Long Straddles, and the **All-Weather 4-Engine Portfolio**.
+A collection of NSE F&O Bhavcopy backtesters, signal research tools, a native Android app, and an optional Android-phone web host. The tools use daily Bhavcopy data and local SQLite caches; they are research/backtesting software, not a brokerage or a source of investment advice.
 
 ---
 
@@ -12,6 +12,9 @@ A pure-Python NSE F&O Bhavcopy backtesting suite and multi-version web visualize
 | **V2** | `app_v2.py` | `backtester_v2.py` | `static_v2/` | `8766` | Theta-window entries, Long/Short straddles, OTM strangles, wings, profit targets & IV overlays |
 | **V3** | `app_v3.py` | `backtester_v3.py` | `static_v3/` | `8767` | V2 Core + **MFE Profit Lock & SL-Triggered Phoenix Recovery** (>95% Index Long WR) |
 | **All-Weather** | `app_all_weather.py` | `backtester_all_weather.py` | `static_all_weather/` | `8768` | **All-Weather 4-Engine Portfolio** visualizer (monthly index + weekly trend spreads + NIFTY 50 stock basket) |
+| **V3.1** | `app_v3_1.py` | `backtester_v3_1.py` | `static_v3_1/` | `8769` | Multi-strategy combiner, net P&L analytics, Excel export |
+| **Signal Engine** | `signal_app.py` | `signal_engine/` | `static_signal/` | `8770` | Signal/backtest research, live scan, and incremental Bhavcopy refresh |
+| **Mobile host** | `mobile_server/launcher.py` | Proxies V3.1 and Signal | `mobile_server/static/` | `8780` | Password-protected phone launcher and optional Cloudflare HTTPS tunnel |
 
 Supporting modules:
 * `bhavcopy_loader.py` — Parses NSE UDiFF & Legacy `.zip`/`.csv` F&O Bhavcopy archives into structured daily option/futures chains.
@@ -25,38 +28,104 @@ Supporting modules:
 
 ## Quick Start
 
-### 1. Download NSE F&O Bhavcopy Data (if not already present)
-Configure `START_DATE` / `END_DATE` in `nsebavdownload.py` and run:
-```bash
-python3 nsebavdownload.py
-```
-This populates `nse_fo_bhavcopy/` and pre-warms `.cache/straddle_cache.sqlite`.
+### 1. Set up Python
 
-### 2. Launch Any Simulator UI
+Use Python 3.10 or newer. From the repository root, create a virtual environment and install dependencies for the desktop apps:
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install requests numpy pandas
+```
+
+V1–V3 and All-Weather otherwise use the Python standard library. V3.1 and the downloader use `requests`; Signal uses `numpy` and `pandas`. The AI MCP Lab and 1-minute data tools have separate environments and dependency instructions below.
+
+### 2. Get daily Bhavcopy data (if not already present)
+
+Edit `START_DATE` and `END_DATE` in `nsebavdownload.py` for the date range you need, then run:
+```bash
+python nsebavdownload.py
+```
+Archives are saved under `nse_fo_bhavcopy/YYYY/MM/` and parsed into `.cache/straddle_cache.sqlite`. Data and caches are generated locally and are not included in Git. The Signal Engine can also refresh missing recent Bhavcopies from its UI.
+
+### 3. Launch a desktop app
+
+Run one app per terminal; use `Ctrl+C` to stop it. Open the printed local URL if the browser does not open automatically.
 ```bash
 # V1: Classic Positional Short Straddle
-python3 app.py              # http://127.0.0.1:8765
+python app.py                # http://127.0.0.1:8765
 
 # V2: Enhanced Short/Long Straddle, Strangle & Iron-Fly Lab
-python3 app_v2.py           # http://127.0.0.1:8766
-python3 app_v2.py --show-iv # Includes IV, IVP%, HV20, IV/HV, and 10D Trend columns
+python app_v2.py             # http://127.0.0.1:8766
+python app_v2.py --show-iv   # Include IV, IVP%, HV20, IV/HV, and 10D Trend
 
 # V3: V2 Core + MFE Profit Lock & SL-Triggered Phoenix Recovery
-python3 app_v3.py           # http://127.0.0.1:8767
+python app_v3.py             # http://127.0.0.1:8767
+
+# V3.1: Multi-strategy combiner and Excel export
+python app_v3_1.py           # http://127.0.0.1:8769
 
 # All-Weather: 4-Engine Portfolio Visualizer
-python3 app_all_weather.py  # http://127.0.0.1:8768
+python app_all_weather.py    # http://127.0.0.1:8768
+
+# Signal Engine: signals, backtests, and Bhavcopy sync
+python signal_app.py         # http://127.0.0.1:8770
 ```
 
-### 3. Run CLI Backtest & Unit Tests
+The AI MCP Lab also uses port `8770` by default, so do not run it at the same time as `signal_app.py` unless you change the app configuration.
+
+### 4. Run CLI Backtest & Tests
 ```bash
 # Reproduce V3 4-Engine research results (Base + Harsh Slippage + IS/OOS)
-python3 strategy_research_backtest.py
+python strategy_research_backtest.py
 
-# Existing unit tests
-python3 test_backtester.py
-python3 test_backtester_v2.py
+# Test suite
+python -m unittest test_backtester.py test_backtester_v2.py test_backtester_v3.py test_backtester_v3_1.py test_signal_flagship.py
 ```
+
+## Android
+
+### Native offline app
+
+The Android project is in `android/`. It requires Android Studio with JDK 17 and Android SDK 35. Build the debug APK from the repository root:
+```bash
+./android/gradlew -p android assembleDebug
+```
+The output is `android/app/build/outputs/apk/debug/app-debug.apk`. The app reads an offline SQLite database; generate it from local Bhavcopy data and copy it to the device:
+```bash
+python android/preprocess_mobile_db.py
+adb push android/dist/mobile_straddle.sqlite /sdcard/StraddleLab/mobile_straddle.sqlite
+```
+The app's import flow can then select this database. Re-run the preprocessor after adding Bhavcopy files to update the database incrementally.
+
+### Host V3.1 and Signal on an Android phone
+
+The optional `mobile_server/` deploys a Python runtime, project code, and available market data to a USB-connected ARM64 Android phone, then starts a password-protected launcher and Cloudflare tunnel. From a laptop with `adb`, `dpkg-deb`, `tar`, Python 3.10+, and local Bhavcopy data installed:
+```bash
+adb devices -l
+python3 mobile_server/setup_phone.py
+```
+After setup, check the HTTPS URL and initial generated password:
+```bash
+python3 mobile_server/adb_manage.py status
+```
+Manage the phone service with `start`, `stop`, `restart`, or `logs`; use `--code-only` after code changes to avoid re-uploading the runtime and market data:
+```bash
+python3 mobile_server/adb_manage.py restart
+python3 mobile_server/setup_phone.py --code-only
+```
+
+The initial random password is displayed by `adb_manage.py status`. To replace it, remove the phone's ignored auth file and start once with `LAUNCHER_PASSWORD` set; use your own strong password in place of the placeholder:
+```bash
+adb shell rm -f /data/local/tmp/trading-strategies/mobile_server/.auth_config.json
+adb shell "LAUNCHER_PASSWORD='REPLACE_WITH_A_STRONG_PASSWORD' sh /data/local/tmp/trading-strategies/mobile_server/phone_start.sh"
+```
+The new password is saved as a salted PBKDF2 hash and the auth file's signing key is regenerated, invalidating existing sessions. Subsequent starts use the saved password without the environment variable. Custom passwords cannot be recovered from the hash; if you forget one, repeat the reset steps. Avoid storing a real password in shell history. Full architecture, named-tunnel options, troubleshooting, and deployment details are in [`mobile_server/README.md`](mobile_server/README.md).
+
+## Other tools
+
+- **AI MCP Options Lab:** See [`ai_mcp_lab/README.md`](ai_mcp_lab/README.md) for its isolated virtual environment, web UI, and standalone MCP server setup.
+- **NIFTY 1-minute data:** See [`nifty_1m_data/README.md`](nifty_1m_data/README.md) for the isolated downloader/validator environment and Hugging Face data workflow.
 
 ---
 

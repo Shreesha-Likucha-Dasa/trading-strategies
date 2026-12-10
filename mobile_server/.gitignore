@@ -1,0 +1,6 @@
+.auth_config.json
+*.log
+*.pid
+tunnel_url.txt
+__pycache__/
+*.py[cod]
