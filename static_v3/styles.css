@@ -145,6 +145,74 @@ body {
   color: var(--red);
 }
 
+.dl-divider {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.dl-presets { display: flex; gap: 6px; flex-wrap: wrap; }
+.btn-mini {
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.btn-mini:hover { color: var(--text); border-color: var(--text-muted); }
+.dl-form {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.dl-form label { font-size: 12.5px; font-weight: 500; color: var(--text-muted); }
+.dl-form input[type="date"] {
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  font-size: 12.5px;
+  background: var(--surface);
+  color: var(--text);
+}
+.dl-progress { margin-top: 10px; }
+.dl-progress-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+.dl-progress-track {
+  height: 7px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.dl-progress-fill {
+  height: 100%;
+  background: var(--accent, #2563eb);
+  transition: width 0.2s ease;
+}
+.dl-status {
+  margin-top: 8px;
+  font-size: 12.5px;
+  color: var(--green, #059669);
+}
+
 /* Controls Card */
 .controls-card {
   padding: 20px 22px 16px;

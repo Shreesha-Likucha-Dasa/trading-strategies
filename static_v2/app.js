@@ -55,6 +55,9 @@ function applyMeta(meta) {
   } else {
     hideError();
   }
+  if (!meta.total_files || meta.warning) {
+    el("pathDrawer").classList.remove("hidden");
+  }
   state.symbols = meta.symbols || [];
   state.tradingDates = meta.trading_dates || [];
   state.presets = meta.presets || [];
@@ -239,6 +242,7 @@ function bindEvents() {
     el("pathError").classList.add("hidden");
   });
   el("cancelPathBtn").addEventListener("click", () => el("pathDrawer").classList.add("hidden"));
+  initDownloadControls(applyMeta);
   el("pathForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const pathVal = el("bhavPathInput").value.trim();
@@ -719,6 +723,81 @@ function renderBatchTable() {
       selectSingleSymbol(btn.dataset.sym);
       runBacktest();
     });
+  });
+}
+
+function _fmtIsoDate(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function _applyDlPreset(days) {
+  const end = new Date();
+  const start = new Date(end);
+  if (days === "ytd") {
+    start.setMonth(0, 1);
+  } else {
+    start.setDate(start.getDate() - Number(days || 30));
+  }
+  el("dlStartDate").value = _fmtIsoDate(start);
+  el("dlEndDate").value = _fmtIsoDate(end);
+}
+
+function initDownloadControls(onMetaReady) {
+  if (!el("dlStartDate").value || !el("dlEndDate").value) _applyDlPreset(30);
+  document.querySelectorAll(".dl-preset").forEach((btn) => {
+    btn.addEventListener("click", () => _applyDlPreset(btn.dataset.days));
+  });
+  el("downloadForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = el("downloadBhavBtn");
+    const prog = el("dlProgressWrap");
+    const statusEl = el("dlStatus");
+    el("pathError").classList.add("hidden");
+    statusEl.classList.add("hidden");
+    prog.classList.remove("hidden");
+    el("dlProgressFill").style.width = "5%";
+    el("dlProgressPct").textContent = "5%";
+    el("dlProgressText").textContent = "Starting download...";
+    btn.disabled = true;
+    try {
+      const startRes = await fetch("./api/download_bhavcopy_start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          bhav_dir: el("bhavPathInput").value.trim(),
+          start_date: el("dlStartDate").value,
+          end_date: el("dlEndDate").value,
+        }),
+      });
+      let job = await startRes.json();
+      if (!startRes.ok || job.error) throw new Error(job.error || "Failed to start download");
+      while (job.status === "running") {
+        const pct = Math.max(0, Math.min(100, Math.round(Number(job.pct || 0))));
+        el("dlProgressFill").style.width = `${pct}%`;
+        el("dlProgressPct").textContent = `${pct}%`;
+        el("dlProgressText").textContent = job.message || "Downloading...";
+        await new Promise((r) => setTimeout(r, 300));
+        const stRes = await fetch(`./api/download_bhavcopy_status?job_id=${encodeURIComponent(job.job_id)}`);
+        job = await stRes.json();
+        if (!stRes.ok || job.status === "error" || job.error) {
+          throw new Error(job.error || "Download failed");
+        }
+      }
+      const res = job.result || {};
+      if (res.meta) onMetaReady(res.meta);
+      const summary = (res.download && res.download.summary) || "Download complete.";
+      statusEl.textContent = summary;
+      statusEl.classList.remove("hidden");
+    } catch (err) {
+      el("pathError").textContent = err.message;
+      el("pathError").classList.remove("hidden");
+    } finally {
+      prog.classList.add("hidden");
+      btn.disabled = false;
+    }
   });
 }
 

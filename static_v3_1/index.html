@@ -31,6 +31,32 @@
         <button type="submit" class="btn-secondary">Load Folder</button>
         <button type="button" class="btn-ghost" id="cancelPathBtn">Cancel</button>
       </form>
+      <div class="dl-divider">
+        <span>Or Download NSE F&amp;O Bhavcopy by Date Range (into folder above)</span>
+        <div class="dl-presets">
+          <button type="button" class="btn-mini dl-preset" data-days="30">Last 30D</button>
+          <button type="button" class="btn-mini dl-preset" data-days="90">Last 3M</button>
+          <button type="button" class="btn-mini dl-preset" data-days="ytd">YTD</button>
+          <button type="button" class="btn-mini dl-preset" data-days="365">1 Year</button>
+        </div>
+      </div>
+      <form id="downloadForm" class="dl-form">
+        <label for="dlStartDate">From</label>
+        <input type="date" id="dlStartDate" required />
+        <label for="dlEndDate">To</label>
+        <input type="date" id="dlEndDate" required />
+        <button type="submit" class="btn-secondary" id="downloadBhavBtn">Download Bhavcopy</button>
+      </form>
+      <div class="dl-progress hidden" id="dlProgressWrap">
+        <div class="dl-progress-head">
+          <span id="dlProgressText">Starting download...</span>
+          <span id="dlProgressPct">0%</span>
+        </div>
+        <div class="dl-progress-track">
+          <div class="dl-progress-fill" id="dlProgressFill" style="width: 0%"></div>
+        </div>
+      </div>
+      <div class="dl-status hidden" id="dlStatus"></div>
       <div class="path-error hidden" id="pathError"></div>
     </section>
 

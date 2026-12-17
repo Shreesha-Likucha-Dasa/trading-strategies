@@ -31,10 +31,13 @@ from signal_engine import (
     trim_heap,
 )
 from server_utils import (
+    AsyncJobTracker,
     add_deploy_cli_args,
+    execute_bhavcopy_download,
     normalize_base_path,
     resolve_bhav_dir,
     resolve_cache_db_path,
+    resolve_download_params,
     send_json,
     send_redirect,
     serve_static_file,
@@ -69,6 +72,7 @@ class FlagshipSignalState:
                 "Use 'Change Folder' or set BHAV_DIR."
             )
         self._jobs: Dict[str, Dict[str, Any]] = {}
+        self._dl_jobs = AsyncJobTracker()
 
     def _ensure_store_initialized(self) -> SignalDataStore:
         with self._lock:
@@ -310,6 +314,35 @@ class FlagshipSignalState:
             trim_heap()
         return snap
 
+    def start_bhavcopy_download(
+        self,
+        body: Dict[str, Any],
+        downloader: Optional[Any] = None,
+        polite_delay: bool = True,
+    ) -> Dict[str, Any]:
+        target_dir, start_d, end_d = resolve_download_params(body, self._bhav_dir, BASE_DIR)
+
+        def _reload(path: str) -> Dict[str, Any]:
+            meta = self.set_path(path)
+            self.start_prewarm()
+            return meta
+
+        return self._dl_jobs.start(
+            f"Downloading Bhavcopy ({start_d.isoformat()} to {end_d.isoformat()})...",
+            lambda cb: execute_bhavcopy_download(
+                target_dir,
+                start_d,
+                end_d,
+                _reload,
+                downloader=downloader,
+                polite_delay=polite_delay,
+                progress_callback=cb,
+            ),
+        )
+
+    def get_download_status(self, job_id: str) -> Optional[Dict[str, Any]]:
+        return self._dl_jobs.get(job_id)
+
 
 def make_handler(state: FlagshipSignalState, base_path: str = ""):
     norm_base = normalize_base_path(base_path)
@@ -336,6 +369,15 @@ def make_handler(state: FlagshipSignalState, base_path: str = ""):
                 return
             if route_path == "/api/meta":
                 self._send_json(HTTPStatus.OK, state.get_meta())
+                return
+            if route_path == "/api/download_bhavcopy_status":
+                qs = urllib.parse.parse_qs(parsed.query)
+                job_id = (qs.get("job_id") or [""])[0]
+                job = state.get_download_status(job_id)
+                if job is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Job not found"})
+                else:
+                    self._send_json(HTTPStatus.OK, job)
                 return
             if route_path in ("/api/signal_backtest_status", "/api/live_scan_status", "/api/live_analyze_status", "/api/refresh_sync_status"):
                 qs = urllib.parse.parse_qs(parsed.query)
@@ -367,6 +409,8 @@ def make_handler(state: FlagshipSignalState, base_path: str = ""):
                     self._send_json(HTTPStatus.OK, state.refresh())
                 elif route_path == "/api/refresh_sync_start":
                     self._send_json(HTTPStatus.OK, state.start_refresh_sync(body))
+                elif route_path == "/api/download_bhavcopy_start":
+                    self._send_json(HTTPStatus.OK, state.start_bhavcopy_download(body))
                 elif route_path == "/api/path":
                     new_path = str(body.get("bhav_dir") or "").strip()
                     if not new_path:

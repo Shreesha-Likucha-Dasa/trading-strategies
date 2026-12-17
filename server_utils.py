@@ -7,7 +7,9 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
 import json
 import os
-from typing import Any, Dict, Optional, Tuple
+import threading
+import uuid
+from typing import Any, Callable, Dict, Optional, Tuple
 
 
 MIME_TYPES: Dict[str, str] = {
@@ -143,3 +145,127 @@ def add_deploy_cli_args(parser: argparse.ArgumentParser, default_port: int) -> N
         help="Optional URL base path prefix (default: $BASE_PATH)",
     )
     parser.add_argument("--no-browser", action="store_true", help="Do not auto-open browser")
+
+
+class AsyncJobTracker:
+    """Thread-safe background job tracker shared across app servers."""
+
+    def __init__(self, max_retained: int = 8) -> None:
+        self._lock = threading.Lock()
+        self._jobs: Dict[str, Dict[str, Any]] = {}
+        self._max_retained = max(2, int(max_retained))
+
+    def start(
+        self,
+        init_msg: str,
+        worker_fn: Callable[[Callable[[int, int, str], None]], Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        job_id = uuid.uuid4().hex[:12]
+        with self._lock:
+            done_keys = [k for k, v in self._jobs.items() if v.get("status") != "running"]
+            for k in done_keys[: max(0, len(done_keys) - self._max_retained)]:
+                self._jobs.pop(k, None)
+            self._jobs[job_id] = {
+                "job_id": job_id,
+                "status": "running",
+                "pct": 0,
+                "done": 0,
+                "total": 100,
+                "message": init_msg,
+            }
+
+        def _on_progress(done: int, total: int, msg: str) -> None:
+            pct = int(round((done / max(1, total)) * 100))
+            pct = max(0, min(99, pct)) if done < total else 100
+            with self._lock:
+                job = self._jobs.get(job_id)
+                if job is not None:
+                    job["done"] = done
+                    job["total"] = total
+                    job["pct"] = pct
+                    job["message"] = msg
+
+        def _runner() -> None:
+            try:
+                res = worker_fn(_on_progress)
+                with self._lock:
+                    job = self._jobs.get(job_id)
+                    if job is not None:
+                        if "error" in res:
+                            job["status"] = "error"
+                            job["error"] = res["error"]
+                        else:
+                            job["status"] = "done"
+                            job["pct"] = 100
+                            job["message"] = "Completed"
+                            job["result"] = res
+            except Exception as exc:
+                with self._lock:
+                    job = self._jobs.get(job_id)
+                    if job is not None:
+                        job["status"] = "error"
+                        job["error"] = str(exc)
+
+        threading.Thread(target=_runner, daemon=True).start()
+        return {
+            "job_id": job_id,
+            "status": "running",
+            "pct": 0,
+            "done": 0,
+            "total": 100,
+            "message": init_msg,
+        }
+
+    def get(self, job_id: str, pop_done_result: bool = True) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return None
+            snap = dict(job)
+            if pop_done_result and job.get("status") != "running" and "result" in job:
+                job.pop("result", None)
+            return snap
+
+
+def resolve_download_params(body: Dict[str, Any], default_bhav_dir: str, base_dir: str) -> Tuple[str, Any, Any]:
+    """Parse and validate target folder, start_date, and end_date from /api/download_bhavcopy_start body."""
+    from datetime import date
+    from bhav_downloader import parse_iso_date
+
+    raw_dir = str(body.get("bhav_dir") or "").strip()
+    if raw_dir:
+        target_dir = raw_dir if os.path.isabs(raw_dir) else os.path.abspath(os.path.join(base_dir, raw_dir))
+    else:
+        target_dir = default_bhav_dir
+    start_d = parse_iso_date(body.get("start_date"), "start_date")
+    end_d = parse_iso_date(body.get("end_date"), "end_date")
+    if start_d > date.today():
+        raise ValueError(f"Start date ({start_d.isoformat()}) cannot be in the future.")
+    if end_d < start_d:
+        raise ValueError("End date must be on or after start date.")
+    return target_dir, start_d, end_d
+
+
+def execute_bhavcopy_download(
+    target_dir: str,
+    start_d: Any,
+    end_d: Any,
+    reload_fn: Callable[[str], Dict[str, Any]],
+    *,
+    downloader: Optional[Any] = None,
+    polite_delay: bool = True,
+    progress_callback: Optional[Callable[[int, int, str], None]] = None,
+) -> Dict[str, Any]:
+    """Download a date range into target_dir and reload app metadata."""
+    from bhav_downloader import download_bhavcopy_range
+
+    dl_res = download_bhavcopy_range(
+        target_dir,
+        start_d,
+        end_d,
+        downloader=downloader,
+        polite_delay=polite_delay,
+        progress_callback=progress_callback,
+    )
+    meta = reload_fn(target_dir)
+    return {"download": dl_res, "meta": meta}

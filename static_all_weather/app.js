@@ -61,6 +61,9 @@
     } else {
       $("runError").classList.add("hidden");
     }
+    if (!m.total_files || m.warning) {
+      $("pathDrawer").classList.remove("hidden");
+    }
     $("bhavPathInput").value = m.bhav_dir || "";
 
     const fromSel = $("fromMonth");
@@ -557,6 +560,7 @@
 
     $("togglePathBtn").onclick = () => $("pathDrawer").classList.toggle("hidden");
     $("cancelPathBtn").onclick = () => $("pathDrawer").classList.add("hidden");
+    initDownloadControls();
     $("pathForm").onsubmit = async (e) => {
       e.preventDefault();
       $("pathError").classList.add("hidden");
@@ -568,6 +572,74 @@
       } catch (err) {
         $("pathError").textContent = err.message;
         $("pathError").classList.remove("hidden");
+      }
+    };
+  }
+
+  function _fmtIsoDate(d) {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+  }
+
+  function _applyDlPreset(days) {
+    const end = new Date();
+    const start = new Date(end);
+    if (days === "ytd") {
+      start.setMonth(0, 1);
+    } else {
+      start.setDate(start.getDate() - Number(days || 30));
+    }
+    $("dlStartDate").value = _fmtIsoDate(start);
+    $("dlEndDate").value = _fmtIsoDate(end);
+  }
+
+  function initDownloadControls() {
+    if (!$("dlStartDate").value || !$("dlEndDate").value) _applyDlPreset(30);
+    document.querySelectorAll(".dl-preset").forEach((btn) => {
+      btn.addEventListener("click", () => _applyDlPreset(btn.dataset.days));
+    });
+    $("downloadForm").onsubmit = async (e) => {
+      e.preventDefault();
+      const btn = $("downloadBhavBtn");
+      const prog = $("dlProgressWrap");
+      const statusEl = $("dlStatus");
+      $("pathError").classList.add("hidden");
+      statusEl.classList.add("hidden");
+      prog.classList.remove("hidden");
+      $("dlProgressFill").style.width = "5%";
+      $("dlProgressPct").textContent = "5%";
+      $("dlProgressText").textContent = "Starting download...";
+      btn.disabled = true;
+      try {
+        let job = await api("./api/download_bhavcopy_start", "POST", {
+          bhav_dir: $("bhavPathInput").value.trim(),
+          start_date: $("dlStartDate").value,
+          end_date: $("dlEndDate").value,
+        });
+        while (job.status === "running") {
+          const pct = Math.max(0, Math.min(100, Math.round(Number(job.pct || 0))));
+          $("dlProgressFill").style.width = `${pct}%`;
+          $("dlProgressPct").textContent = `${pct}%`;
+          $("dlProgressText").textContent = job.message || "Downloading...";
+          await new Promise((r) => setTimeout(r, 300));
+          job = await api(`./api/download_bhavcopy_status?job_id=${encodeURIComponent(job.job_id)}`);
+          if (job.status === "error" || job.error) throw new Error(job.error || "Download failed");
+        }
+        const res = job.result || {};
+        if (res.meta) {
+          renderMeta(res.meta);
+          if (res.meta.total_files > 0) await runBacktest();
+        }
+        statusEl.textContent = (res.download && res.download.summary) || "Download complete.";
+        statusEl.classList.remove("hidden");
+      } catch (err) {
+        $("pathError").textContent = err.message;
+        $("pathError").classList.remove("hidden");
+      } finally {
+        prog.classList.add("hidden");
+        btn.disabled = false;
       }
     };
   }

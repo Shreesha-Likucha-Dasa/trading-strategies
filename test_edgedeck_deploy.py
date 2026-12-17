@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 from http.server import ThreadingHTTPServer
 import importlib.util
+import io
 import json
 import os
 import socket
@@ -16,7 +17,9 @@ import time
 import types
 import unittest
 from unittest.mock import patch
+import urllib.error
 import urllib.request
+import zipfile
 
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -72,16 +75,20 @@ class TestEdgeDeckAllApps(unittest.TestCase):
         self.assertEqual(r_redir.status, 302)
         self.assertEqual(r_redir.getheader("Location"), f"{base_path}/")
 
-        # HTML + static assets use relative paths
+        # HTML + static assets use relative paths and include date-range downloader UI
         with urllib.request.urlopen(f"http://127.0.0.1:{port}{base_path}/") as resp:
             html = resp.read().decode("utf-8")
             self.assertIn('href="./styles.css"', html)
             self.assertIn('src="./app.js"', html)
+            self.assertIn('id="downloadForm"', html)
+            self.assertIn('id="dlStartDate"', html)
+            self.assertIn('id="dlEndDate"', html)
         with urllib.request.urlopen(f"http://127.0.0.1:{port}{base_path}/styles.css") as resp:
             self.assertEqual(resp.status, 200)
         with urllib.request.urlopen(f"http://127.0.0.1:{port}{base_path}/app.js") as resp:
             js = resp.read().decode("utf-8")
             self.assertIn("./api/", js)
+            self.assertIn("./api/download_bhavcopy_start", js)
 
         # Graceful meta when BHAV_DIR is absent
         with urllib.request.urlopen(f"http://127.0.0.1:{port}{base_path}/api/meta") as resp:
@@ -230,6 +237,123 @@ class TestEdgeDeckAllApps(unittest.TestCase):
                     proc.wait(timeout=5)
                     if proc.stdout:
                         proc.stdout.close()
+
+    def test_download_bhavcopy_range_and_server_endpoint(self) -> None:
+        from datetime import date
+        from app import AppState
+        from app_all_weather import AppStateV3 as AppStateAW
+        from app_v2 import AppStateV2
+        from app_v3 import AppStateV3
+        from app_v3_1 import AppStateV3_1, make_handler as make_v31_handler
+        from bhav_downloader import download_bhavcopy_range
+
+        sample_csv = (
+            "TradDt,BizDt,Sgmt,Src,FinInstrmTp,FinInstrmId,ISIN,TckrSymb,SctySrs,XpryDt,FininstrmActlXpryDt,"
+            "StrkPric,OptnTp,FinInstrmNm,OpnPric,HghPric,LwPric,ClsPric,LastPric,PrvsClsgPric,UndrlygPric,"
+            "SttlmPric,OpnIntrst,ChngInOpnIntrst,TtlTradgVol,TtlTrfVal,TtlNbOfTxsExctd,SsnId,NewBrdLotQty,Rmks\n"
+            "2026-11-23,2026-11-23,FO,NSE,IDO,1,,NIFTY,,2026-11-26,2026-11-26,25600,CE,NIFTY26NOV25600CE,210,220,190,205,205,200,25610,205,100000,1000,50000,1000000,100,F1,75,\n"
+            "2026-11-23,2026-11-23,FO,NSE,IDO,2,,NIFTY,,2026-11-26,2026-11-26,25600,PE,NIFTY26NOV25600PE,200,215,185,195,195,190,25610,195,100000,1000,50000,1000000,100,F1,75,\n"
+        )
+
+        def make_zip(dt_iso: str) -> bytes:
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr(f"BhavCopy_{dt_iso}.csv", sample_csv.replace("2026-11-23", dt_iso))
+            return buf.getvalue()
+
+        def fake_fetch(d: date):
+            if d.isoformat() == "2026-11-25":
+                return ("missing", None, None)  # simulated holiday
+            return ("ok", make_zip(d.isoformat()), "UDiFF")
+
+        # 1. Direct range download creates missing directory, skips Sat/Sun, skips existing, handles holiday
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = os.path.join(tmpdir, "new_bhav_dir")
+            res1 = download_bhavcopy_range(
+                target,
+                date(2026, 11, 21),  # Sat
+                date(2026, 11, 25),  # Wed (holiday)
+                downloader=fake_fetch,
+                polite_delay=False,
+            )
+            self.assertEqual(res1["status"], "downloaded")
+            self.assertEqual(res1["downloaded_dates"], ["2026-11-23", "2026-11-24"])
+            self.assertEqual(res1["missing_or_holiday"], ["2026-11-25"])
+
+            res2 = download_bhavcopy_range(
+                target,
+                date(2026, 11, 23),
+                date(2026, 11, 24),
+                downloader=fake_fetch,
+                polite_delay=False,
+            )
+            self.assertEqual(res2["status"], "up_to_date")
+            self.assertEqual(res2["skipped_dates"], ["2026-11-23", "2026-11-24"])
+
+        # 2. HTTP /api/download_bhavcopy_start + /api/download_bhavcopy_status under BASE_PATH on missing folder
+        with tempfile.TemporaryDirectory() as tmpdir:
+            missing_dir = os.path.join(tmpdir, "bhav_not_there")
+            cache_db = os.path.join(tmpdir, "v31.sqlite")
+            st = AppStateV3_1(missing_dir, cache_db_path=cache_db)
+            self.assertIn("warning", st.get_meta())
+
+            with patch("bhav_downloader.NseArchiveClient.fetch_day_zip", side_effect=fake_fetch):
+                srv = ThreadingHTTPServer(("127.0.0.1", 0), make_v31_handler(st, base_path="/v3-1"))
+                port = srv.server_address[1]
+                threading.Thread(target=srv.serve_forever, daemon=True).start()
+                try:
+                    # Invalid date validation returns 400
+                    bad_req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/v3-1/api/download_bhavcopy_start",
+                        data=json.dumps({"start_date": "2026-11-25", "end_date": "2026-11-23"}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        urllib.request.urlopen(bad_req, timeout=5)
+                    self.assertEqual(ctx.exception.code, 400)
+                    ctx.exception.close()
+
+                    # Valid range download populates folder and clears missing warning
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/v3-1/api/download_bhavcopy_start",
+                        data=json.dumps({"start_date": "2026-11-23", "end_date": "2026-11-24"}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=5) as r:
+                        job = json.loads(r.read().decode("utf-8"))
+                    deadline = time.time() + 10.0
+                    while job.get("status") == "running" and time.time() < deadline:
+                        time.sleep(0.05)
+                        with urllib.request.urlopen(
+                            f"http://127.0.0.1:{port}/v3-1/api/download_bhavcopy_status?job_id={job['job_id']}",
+                            timeout=5,
+                        ) as r:
+                            job = json.loads(r.read().decode("utf-8"))
+                    self.assertEqual(job.get("status"), "done")
+                    self.assertEqual(job["result"]["download"]["downloaded_dates"], ["2026-11-23", "2026-11-24"])
+                    self.assertEqual(job["result"]["meta"]["total_files"], 2)
+                    self.assertNotIn("warning", job["result"]["meta"])
+                finally:
+                    srv.shutdown()
+                    srv.server_close()
+
+        # 3. Verify V1, V2, V3, All-Weather state classes all expose start_bhavcopy_download/get_download_status
+        for cls in (AppState, AppStateV2, AppStateV3, AppStateAW):
+            with tempfile.TemporaryDirectory() as tmpdir:
+                st_other = cls(os.path.join(tmpdir, "missing"), cache_db_path=os.path.join(tmpdir, "c.sqlite"))
+                job = st_other.start_bhavcopy_download(
+                    {"start_date": "2026-11-23", "end_date": "2026-11-24"},
+                    downloader=fake_fetch,
+                    polite_delay=False,
+                )
+                deadline = time.time() + 10.0
+                while job.get("status") == "running" and time.time() < deadline:
+                    time.sleep(0.05)
+                    job = st_other.get_download_status(job["job_id"]) or {}
+                self.assertEqual(job.get("status"), "done")
+                self.assertEqual(job["result"]["meta"]["total_files"], 2)
 
 
 if __name__ == "__main__":

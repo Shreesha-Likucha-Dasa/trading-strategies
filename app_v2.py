@@ -23,11 +23,14 @@ from backtester_v2 import (
 from bhavcopy_loader import BhavcopyStore
 from cache_store import DEFAULT_CACHE_DB, PersistentCache, make_backtest_cache_key
 from server_utils import (
+    AsyncJobTracker,
     add_deploy_cli_args,
     env_bool,
+    execute_bhavcopy_download,
     normalize_base_path,
     resolve_bhav_dir,
     resolve_cache_db_path,
+    resolve_download_params,
     send_json,
     send_redirect,
     serve_static_file,
@@ -62,6 +65,7 @@ class AppStateV2:
             )
         self._result_cache: OrderedDict[str, Dict[str, Any]] = OrderedDict()
         self._jobs: Dict[str, Dict[str, Any]] = {}
+        self._dl_jobs = AsyncJobTracker()
 
     def set_path(self, new_path: str) -> Dict[str, Any]:
         resolved = new_path.strip()
@@ -278,6 +282,29 @@ class AppStateV2:
                 return None
             return dict(job)
 
+    def start_bhavcopy_download(
+        self,
+        body: Dict[str, Any],
+        downloader: Optional[Any] = None,
+        polite_delay: bool = True,
+    ) -> Dict[str, Any]:
+        target_dir, start_d, end_d = resolve_download_params(body, self._bhav_dir, BASE_DIR)
+        return self._dl_jobs.start(
+            f"Downloading Bhavcopy ({start_d.isoformat()} to {end_d.isoformat()})...",
+            lambda cb: execute_bhavcopy_download(
+                target_dir,
+                start_d,
+                end_d,
+                self.set_path,
+                downloader=downloader,
+                polite_delay=polite_delay,
+                progress_callback=cb,
+            ),
+        )
+
+    def get_download_status(self, job_id: str) -> Optional[Dict[str, Any]]:
+        return self._dl_jobs.get(job_id)
+
 
 def make_handler(state: AppStateV2, base_path: str = ""):
     norm_base = normalize_base_path(base_path)
@@ -304,6 +331,15 @@ def make_handler(state: AppStateV2, base_path: str = ""):
                 return
             if route_path == "/api/meta":
                 self._send_json(HTTPStatus.OK, state.get_meta())
+                return
+            if route_path == "/api/download_bhavcopy_status":
+                qs = urllib.parse.parse_qs(parsed.query)
+                job_id = (qs.get("job_id") or [""])[0]
+                job = state.get_download_status(job_id)
+                if job is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Job not found"})
+                else:
+                    self._send_json(HTTPStatus.OK, job)
                 return
             if route_path == "/api/backtest_status":
                 qs = urllib.parse.parse_qs(parsed.query)
@@ -353,6 +389,13 @@ def make_handler(state: AppStateV2, base_path: str = ""):
             if route_path == "/api/backtest_start":
                 try:
                     self._send_json(HTTPStatus.OK, state.start_backtest_job(body))
+                except Exception as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+
+            if route_path == "/api/download_bhavcopy_start":
+                try:
+                    self._send_json(HTTPStatus.OK, state.start_bhavcopy_download(body))
                 except Exception as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
