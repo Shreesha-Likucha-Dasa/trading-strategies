@@ -8,7 +8,6 @@ from __future__ import annotations
 import argparse
 from collections import OrderedDict
 from datetime import date, datetime, timedelta
-import io
 import json
 import os
 import random
@@ -18,12 +17,9 @@ import time
 import urllib.parse
 import uuid
 import webbrowser
-import zipfile
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Optional, Tuple
-
-import requests
 
 from backtester_v3_1 import (
     V3_1_PRESETS,
@@ -33,6 +29,11 @@ from backtester_v3_1 import (
     normalize_leg_spec,
     run_v3_1_backtest,
     run_v3_1_batch_backtest,
+)
+from bhav_downloader import (
+    NseArchiveClient as _NseArchiveClient,
+    get_bhavcopy_urls as _get_bhavcopy_urls,
+    is_valid_bhav_zip as _is_valid_bhav_zip,
 )
 from bhavcopy_loader import BhavcopyStore
 from cache_store import DEFAULT_CACHE_DB, PersistentCache, make_backtest_cache_key
@@ -58,90 +59,6 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static_v3_1")
 DEFAULT_BHAV_REL = "nse_fo_bhavcopy"
 SHOW_IV_DETAILS = False
-UDIFF_SWITCH_DATE = date(2024, 7, 8)
-NSE_HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-        "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
-    ),
-    "Accept": "*/*",
-    "Accept-Language": "en-US,en;q=0.9",
-    "Referer": "https://www.nseindia.com/all-reports-derivatives",
-    "Connection": "keep-alive",
-}
-
-
-def _get_bhavcopy_urls(d: date) -> List[Tuple[str, str]]:
-    """Return ordered (format_name, url) candidates matching nsebavdownload.py."""
-    udiff_url = (
-        f"https://nsearchives.nseindia.com/content/fo/"
-        f"BhavCopy_NSE_FO_0_0_0_{d.strftime('%Y%m%d')}_F_0000.csv.zip"
-    )
-    month_upper = d.strftime("%b").upper()
-    legacy_url = (
-        f"https://nsearchives.nseindia.com/content/historical/DERIVATIVES/"
-        f"{d.strftime('%Y')}/{month_upper}/fo{d.strftime('%d')}{month_upper}{d.strftime('%Y')}bhav.csv.zip"
-    )
-    if d >= UDIFF_SWITCH_DATE:
-        return [("UDiFF", udiff_url), ("Legacy", legacy_url)]
-    return [("Legacy", legacy_url), ("UDiFF", udiff_url)]
-
-
-def _is_valid_bhav_zip(raw_bytes: bytes) -> bool:
-    try:
-        with zipfile.ZipFile(io.BytesIO(raw_bytes), "r") as zf:
-            return any(n.lower().endswith(".csv") for n in zf.namelist())
-    except Exception:
-        return False
-
-
-class _NseArchiveClient:
-    """Thin NSE Archives fetcher matching nsebavdownload.py with clean offline handling."""
-
-    def __init__(self) -> None:
-        self.session = self._new_session()
-
-    @staticmethod
-    def _new_session() -> requests.Session:
-        sess = requests.Session()
-        sess.headers.update(NSE_HEADERS)
-        try:
-            sess.get("https://www.nseindia.com", timeout=4.0)
-        except requests.RequestException:
-            pass
-        return sess
-
-    def fetch_day_zip(self, d: date) -> Tuple[str, Optional[bytes], Optional[str]]:
-        last_err: Optional[str] = None
-        for fmt, url in _get_bhavcopy_urls(d):
-            for attempt in range(1, 3):
-                try:
-                    resp = self.session.get(url, timeout=12.0)
-                    if resp.status_code == 200 and resp.content[:2] == b"PK":
-                        return ("ok", resp.content, fmt)
-                    if resp.status_code == 404:
-                        break
-                    if resp.status_code in (403, 429):
-                        last_err = f"HTTP {resp.status_code}"
-                        if attempt < 2:
-                            time.sleep(3.0)
-                            self.session = self._new_session()
-                    else:
-                        last_err = f"HTTP {resp.status_code}"
-                        break
-                except requests.Timeout:
-                    last_err = "Request timed out"
-                    if attempt < 2:
-                        time.sleep(1.0)
-                except requests.ConnectionError:
-                    return ("error", None, "Network offline / NSE unreachable")
-                except requests.RequestException as exc:
-                    last_err = str(exc)[:80]
-                    if attempt < 2:
-                        time.sleep(1.0)
-        if last_err:
-            return ("error", None, last_err)
-        return ("missing", None, None)
 
 MIME_TYPES = {
     ".html": "text/html; charset=utf-8",
