@@ -38,10 +38,12 @@ function formatINRCompact(val) {
 async function init() {
   bindEvents();
   try {
-    const res = await fetch("/api/meta");
+    const res = await fetch("./api/meta");
     const meta = await res.json();
     applyMeta(meta);
-    await runBacktest();
+    if (meta.total_files > 0) {
+      await runBacktest();
+    }
   } catch (err) {
     showError("Failed to load Bhavcopy metadata: " + err.message);
   }
@@ -49,6 +51,11 @@ async function init() {
 
 function applyMeta(meta) {
   state.meta = meta;
+  if (meta.warning) {
+    showError(meta.warning);
+  } else {
+    hideError();
+  }
   state.symbols = meta.symbols || [];
   state.tradingDates = meta.trading_dates || [];
 
@@ -215,7 +222,7 @@ function bindEvents() {
     const pathVal = el("bhavPathInput").value.trim();
     el("pathError").classList.add("hidden");
     try {
-      const res = await fetch("/api/path", {
+      const res = await fetch("./api/path", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ bhav_dir: pathVal }),
@@ -360,7 +367,7 @@ async function runBacktest() {
       sl_mode: state.slMode,
     };
 
-    const res = await fetch("/api/backtest", {
+    const res = await fetch("./api/backtest", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),

@@ -37,6 +37,18 @@ from backtester_v3_1 import (
 from bhavcopy_loader import BhavcopyStore
 from cache_store import DEFAULT_CACHE_DB, PersistentCache, make_backtest_cache_key
 from excel_export_v3_1 import build_v3_1_excel_workbook
+from server_utils import (
+    add_deploy_cli_args,
+    env_bool,
+    normalize_base_path,
+    resolve_bhav_dir,
+    resolve_cache_db_path,
+    send_json,
+    send_redirect,
+    serve_static_file,
+    should_open_browser,
+    strip_base_path,
+)
 
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -145,7 +157,17 @@ class AppStateV3_1:
         self._scan_lock = threading.Lock()
         self.show_iv_details = bool(show_iv_details)
         self.cache = PersistentCache(cache_db_path)
-        self.store = BhavcopyStore(initial_path, cache=self.cache, max_days_in_ram=1)
+        self._bhav_dir = os.path.abspath(initial_path)
+        self._init_error: Optional[str] = None
+        if os.path.isdir(self._bhav_dir):
+            self.store: Optional[BhavcopyStore] = BhavcopyStore(self._bhav_dir, cache=self.cache, max_days_in_ram=1)
+            self._bhav_dir = self.store.root_path
+        else:
+            self.store = None
+            self._init_error = (
+                f"Bhavcopy directory not found: {self._bhav_dir}. "
+                "Use 'Change Folder' or set BHAV_DIR."
+            )
         self._result_cache: OrderedDict[str, Dict[str, Any]] = OrderedDict()
         self._jobs: Dict[str, Dict[str, Any]] = {}
 
@@ -154,7 +176,18 @@ class AppStateV3_1:
         with self._scan_lock:
             with self._lock:
                 store = self.store
-                old_sig = store.index.dir_sig if store.index else ""
+                bhav_dir = self._bhav_dir
+                old_sig = store.index.dir_sig if (store and store.index) else ""
+            if store is None:
+                if not os.path.isdir(bhav_dir):
+                    return
+                new_store = BhavcopyStore(bhav_dir, cache=self.cache, max_days_in_ram=1)
+                with self._lock:
+                    self.store = new_store
+                    self._bhav_dir = new_store.root_path
+                    self._init_error = None
+                    self._result_cache.clear()
+                return
             if not os.path.isdir(store.root_path):
                 return
             idx = store.scan()
@@ -169,6 +202,8 @@ class AppStateV3_1:
         new_store = BhavcopyStore(resolved, cache=self.cache, max_days_in_ram=1)
         with self._lock:
             self.store = new_store
+            self._bhav_dir = new_store.root_path
+            self._init_error = None
             self._result_cache.clear()
         _trim_heap()
         return self.get_meta()
@@ -177,9 +212,23 @@ class AppStateV3_1:
         self.refresh_if_needed()
         with self._lock:
             store = self.store
-        idx = store.index
+            bhav_dir = self._bhav_dir
+            init_error = self._init_error
+        idx = store.index if store is not None else None
         if not idx:
-            return {"bhav_dir": store.root_path, "total_files": 0, "months": [], "symbols": [], "dates": [], "presets": V3_1_PRESETS, "sl_multipliers": V3_1_SL_MULTIPLIERS, "show_iv_details": self.show_iv_details}
+            meta: Dict[str, Any] = {
+                "bhav_dir": store.root_path if store is not None else bhav_dir,
+                "total_files": 0,
+                "months": [],
+                "symbols": [],
+                "dates": [],
+                "presets": V3_1_PRESETS,
+                "sl_multipliers": V3_1_SL_MULTIPLIERS,
+                "show_iv_details": self.show_iv_details,
+            }
+            if store is None and init_error:
+                meta["warning"] = init_error
+            return meta
         return {
             "bhav_dir": idx.root_path,
             "total_files": idx.total_files,
@@ -195,6 +244,9 @@ class AppStateV3_1:
         self.refresh_if_needed()
         with self._lock:
             store = self.store
+            init_error = self._init_error
+        if store is None:
+            return None, {"error": init_error or "No Bhavcopy directory configured."}
         idx = store.index
         if not idx or not idx.months:
             return None, {"error": "No Bhavcopy files loaded."}
@@ -377,8 +429,9 @@ class AppStateV3_1:
         self.refresh_if_needed()
         with self._lock:
             store = self.store
-        idx = store.index
-        root_dir = idx.root_path if idx else store.root_path
+            bhav_dir = self._bhav_dir
+        idx = store.index if store is not None else None
+        root_dir = idx.root_path if idx else (store.root_path if store is not None else bhav_dir)
         os.makedirs(root_dir, exist_ok=True)
 
         target_end = end_date or date.today()
@@ -580,43 +633,33 @@ class AppStateV3_1:
         return {"job_id": job_id, "status": "running", "pct": 0, "done": 0, "total": 100, "message": "Checking folder & NSE archives..."}
 
 
-def make_handler(state: AppStateV3_1):
+def make_handler(state: AppStateV3_1, base_path: str = ""):
+    norm_base = normalize_base_path(base_path)
+
     class RequestHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
             pass
 
         def _send_json(self, status: int, payload: Dict[str, Any]) -> None:
-            body = json.dumps(payload).encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(body)
+            send_json(self, status, payload)
 
         def _serve_static(self, rel_path: str) -> None:
-            clean = rel_path.lstrip("/") or "index.html"
-            full = os.path.abspath(os.path.join(STATIC_DIR, clean))
-            if not full.startswith(STATIC_DIR) or not os.path.isfile(full):
-                self.send_error(HTTPStatus.NOT_FOUND, "Not Found")
-                return
-            ext = os.path.splitext(full)[1].lower()
-            ctype = MIME_TYPES.get(ext, "application/octet-stream")
-            with open(full, "rb") as f:
-                data = f.read()
-            self.send_response(HTTPStatus.OK)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(data)
+            serve_static_file(self, STATIC_DIR, rel_path)
 
         def do_GET(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
-            if parsed.path == "/api/meta":
+            needs_slash, route_path = strip_base_path(parsed.path, norm_base)
+            if needs_slash:
+                target = f"{norm_base}/" + (f"?{parsed.query}" if parsed.query else "")
+                send_redirect(self, target)
+                return
+            if route_path in ("/api/health", "/healthz"):
+                self._send_json(HTTPStatus.OK, {"status": "ok", "base_path": norm_base})
+                return
+            if route_path == "/api/meta":
                 self._send_json(HTTPStatus.OK, state.get_meta())
                 return
-            if parsed.path in ("/api/backtest_status", "/api/refresh_sync_status"):
+            if route_path in ("/api/backtest_status", "/api/refresh_sync_status"):
                 qs = urllib.parse.parse_qs(parsed.query)
                 job_id = (qs.get("job_id") or [""])[0]
                 job = state.get_job_status(job_id)
@@ -625,13 +668,14 @@ def make_handler(state: AppStateV3_1):
                 else:
                     self._send_json(HTTPStatus.OK, job)
                 return
-            if parsed.path.startswith("/api/"):
+            if route_path.startswith("/api/"):
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Unknown API endpoint"})
                 return
-            self._serve_static(parsed.path)
+            self._serve_static(route_path)
 
         def do_POST(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
+            _, route_path = strip_base_path(parsed.path, norm_base)
             length = int(self.headers.get("Content-Length") or 0)
             raw = self.rfile.read(length) if length > 0 else b"{}"
             try:
@@ -640,7 +684,7 @@ def make_handler(state: AppStateV3_1):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid JSON body"})
                 return
 
-            if parsed.path == "/api/path":
+            if route_path == "/api/path":
                 new_path = str(body.get("bhav_dir") or "").strip()
                 if not new_path:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Path cannot be empty."})
@@ -653,28 +697,28 @@ def make_handler(state: AppStateV3_1):
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
 
-            if parsed.path == "/api/backtest":
+            if route_path == "/api/backtest":
                 try:
                     self._send_json(HTTPStatus.OK, state.run_backtest(body))
                 except Exception as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
 
-            if parsed.path == "/api/refresh_sync_start":
+            if route_path == "/api/refresh_sync_start":
                 try:
                     self._send_json(HTTPStatus.OK, state.start_refresh_sync_job())
                 except Exception as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
 
-            if parsed.path == "/api/backtest_start":
+            if route_path == "/api/backtest_start":
                 try:
                     self._send_json(HTTPStatus.OK, state.start_backtest_job(body))
                 except Exception as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
 
-            if parsed.path == "/api/export_excel":
+            if route_path == "/api/export_excel":
                 try:
                     res = body.get("result")
                     if not res or "summary" not in res:
@@ -704,34 +748,33 @@ def make_handler(state: AppStateV3_1):
 
 
 def resolve_default_bhav_dir(cli_path: str | None) -> str:
-    if cli_path:
-        return cli_path if os.path.isabs(cli_path) else os.path.abspath(cli_path)
-    candidate = os.path.join(BASE_DIR, DEFAULT_BHAV_REL)
-    if os.path.isdir(candidate):
-        return candidate
-    return os.path.abspath(DEFAULT_BHAV_REL)
+    return resolve_bhav_dir(cli_path, DEFAULT_BHAV_REL, BASE_DIR)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="NSE Straddle V3.1 Strategy Lab (Multi-Strategy Combiner)")
     parser.add_argument("bhav_path", nargs="?", default=None, help="Path to Bhavcopy folder (default: nse_fo_bhavcopy)")
     parser.add_argument("--bhav-dir", dest="bhav_dir", default=None, help="Path to Bhavcopy folder")
-    parser.add_argument("--port", type=int, default=8769, help="Server port (default: 8769)")
     parser.add_argument("--show-iv", action="store_true", help="Enable IV, IVP, HV20, and Trend columns")
-    parser.add_argument("--no-browser", action="store_true", help="Do not auto-open browser")
+    add_deploy_cli_args(parser, 8769)
     args = parser.parse_args()
 
     bhav_dir = resolve_default_bhav_dir(args.bhav_dir or args.bhav_path)
-    state = AppStateV3_1(bhav_dir, show_iv_details=(SHOW_IV_DETAILS or args.show_iv))
+    cache_db = resolve_cache_db_path(DEFAULT_CACHE_DB)
+    show_iv = SHOW_IV_DETAILS or args.show_iv or env_bool("SHOW_IV", False)
+    base_path = normalize_base_path(args.base_path)
+    state = AppStateV3_1(bhav_dir, cache_db_path=cache_db, show_iv_details=show_iv)
     meta = state.get_meta()
 
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(state))
-    url = f"http://127.0.0.1:{args.port}"
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(state, base_path=base_path))
+    url = f"http://{args.host}:{args.port}{base_path}/" if base_path else f"http://{args.host}:{args.port}"
     print(f"Straddle V3.1 Strategy Lab running at {url}")
     print(f"Bhavcopy path: {meta['bhav_dir']} ({meta['total_files']} trading days)")
+    if meta.get("warning"):
+        print(f"Warning: {meta['warning']}")
     print("Press Ctrl+C to stop.")
 
-    if not args.no_browser:
+    if should_open_browser(args.no_browser):
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
 
     try:

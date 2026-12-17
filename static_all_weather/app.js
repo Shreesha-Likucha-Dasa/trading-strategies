@@ -52,7 +52,15 @@
 
   function renderMeta(m) {
     meta = m;
-    $("sourceSummary").textContent = `${m.total_files} days · ${m.date_min} → ${m.date_max}`;
+    $("sourceSummary").textContent = m.total_files
+      ? `${m.total_files} days · ${m.date_min} → ${m.date_max}`
+      : "No Bhavcopy files found";
+    if (m.warning) {
+      $("runError").textContent = m.warning;
+      $("runError").classList.remove("hidden");
+    } else {
+      $("runError").classList.add("hidden");
+    }
     $("bhavPathInput").value = m.bhav_dir || "";
 
     const fromSel = $("fromMonth");
@@ -486,7 +494,7 @@
     $("runBtn").textContent = "Running...";
     $("runStatus").textContent = "Computing backtest...";
     try {
-      const data = await api("/api/backtest", "POST", collectParams());
+      const data = await api("./api/backtest", "POST", collectParams());
       lastData = data;
       renderKPIs(data);
       renderEquityChart(data.monthly || []);
@@ -553,7 +561,7 @@
       e.preventDefault();
       $("pathError").classList.add("hidden");
       try {
-        const m = await api("/api/path", "POST", { bhav_dir: $("bhavPathInput").value });
+        const m = await api("./api/path", "POST", { bhav_dir: $("bhavPathInput").value });
         renderMeta(m);
         $("pathDrawer").classList.add("hidden");
         await runBacktest();
@@ -567,9 +575,11 @@
   async function init() {
     bindEvents();
     try {
-      const m = await api("/api/meta");
+      const m = await api("./api/meta");
       renderMeta(m);
-      await runBacktest();
+      if (m.total_files > 0) {
+        await runBacktest();
+      }
     } catch (err) {
       $("runError").textContent = err.message;
       $("runError").classList.remove("hidden");

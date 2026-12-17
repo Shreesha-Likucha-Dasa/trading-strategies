@@ -93,6 +93,11 @@ function applyMeta(meta, preserve = false) {
   const prevTo = preserve ? el("btToMonth").value : null;
 
   state.meta = meta;
+  if (meta.warning) {
+    showError(meta.warning);
+  } else {
+    showError("");
+  }
   state.symbols = meta.symbols || [];
   const dirShort = (meta.bhav_dir || "").split("/").slice(-1)[0] || "Bhavcopy";
   const months = meta.months || [];
@@ -459,7 +464,7 @@ async function runLiveAnalyze(modeOverride = null) {
     if (isScan) {
       el("scanResultsCard").classList.add("hidden");
       setProgress("live", 5, "Scanning Top 40 Liquid F&O Stocks...", "Loading Bhavcopy snapshot & checking NSE filters...");
-      const startRes = await fetch("/api/live_scan_start", {
+      const startRes = await fetch("./api/live_scan_start", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -475,7 +480,7 @@ async function runLiveAnalyze(modeOverride = null) {
       while (job.status === "running") {
         setProgress("live", job.pct || 0, "Scanning Top 40 Liquid F&O Stocks...", job.message || "");
         await new Promise((r) => setTimeout(r, 250));
-        const stRes = await fetch(`/api/live_scan_status?job_id=${encodeURIComponent(job.job_id)}`);
+        const stRes = await fetch(`./api/live_scan_status?job_id=${encodeURIComponent(job.job_id)}`);
         job = await stRes.json();
         if (!stRes.ok || job.status === "error") throw new Error(job.error || "Live scan error");
       }
@@ -490,7 +495,7 @@ async function runLiveAnalyze(modeOverride = null) {
       const targetSym = symInput === "SCAN TOP LIQUID F&O" ? "NIFTY" : symInput;
       el("scanResultsCard").classList.add("hidden");
       setProgress("live", 8, `Checking ${targetSym} Conviction Score...`, "Starting analysis...");
-      const startRes = await fetch("/api/live_analyze_start", {
+      const startRes = await fetch("./api/live_analyze_start", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -506,7 +511,7 @@ async function runLiveAnalyze(modeOverride = null) {
       while (job.status === "running") {
         setProgress("live", job.pct || 10, `Checking ${targetSym} Conviction Score...`, job.message || "");
         await new Promise((r) => setTimeout(r, 180));
-        const stRes = await fetch(`/api/live_analyze_status?job_id=${encodeURIComponent(job.job_id)}`);
+        const stRes = await fetch(`./api/live_analyze_status?job_id=${encodeURIComponent(job.job_id)}`);
         job = await stRes.json();
         if (!stRes.ok || job.status === "error") throw new Error(job.error || "Analysis failed");
       }
@@ -840,7 +845,7 @@ async function runBacktestValidation() {
   const symbol = scope === "single" ? rawSym : scope;
 
   try {
-    const startRes = await fetch("/api/signal_backtest_start", {
+    const startRes = await fetch("./api/signal_backtest_start", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -859,7 +864,7 @@ async function runBacktestValidation() {
     while (job.status === "running") {
       setProgress("bt", job.pct || 0, "Running 2021–2026 validation...", job.message || "");
       await new Promise((r) => setTimeout(r, 250));
-      const stRes = await fetch(`/api/signal_backtest_status?job_id=${encodeURIComponent(job.job_id)}`);
+      const stRes = await fetch(`./api/signal_backtest_status?job_id=${encodeURIComponent(job.job_id)}`);
       job = await stRes.json();
       if (!stRes.ok || job.status === "error") throw new Error(job.error || "Backtest error");
     }
@@ -892,7 +897,7 @@ function bindEvents() {
     e.preventDefault();
     showError(null);
     try {
-      const res = await fetch("/api/path", {
+      const res = await fetch("./api/path", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ bhav_dir: el("bhavPathInput").value.trim() }),
@@ -917,14 +922,14 @@ function bindEvents() {
     el("syncStatusBanner").classList.add("hidden");
     setProgress("sync", 5, "Checking & downloading missing NSE Bhavcopy...", "Scanning local Bhavcopy folder...");
     try {
-      const startRes = await fetch("/api/refresh_sync_start", { method: "POST", body: "{}" });
+      const startRes = await fetch("./api/refresh_sync_start", { method: "POST", body: "{}" });
       let job = await startRes.json();
       if (!startRes.ok || job.error) throw new Error(job.error || "Sync start failed");
 
       while (job.status === "running") {
         setProgress("sync", job.pct || 8, "Syncing NSE F&O Bhavcopy...", job.message || "");
         await new Promise((r) => setTimeout(r, 250));
-        const stRes = await fetch(`/api/refresh_sync_status?job_id=${encodeURIComponent(job.job_id)}`);
+        const stRes = await fetch(`./api/refresh_sync_status?job_id=${encodeURIComponent(job.job_id)}`);
         job = await stRes.json();
         if (!stRes.ok || job.status === "error") throw new Error(job.error || "Sync failed");
       }
@@ -1061,7 +1066,7 @@ function bindEvents() {
       calibration: rs.calibration,
       filtered_trades: rs.passed,
     };
-    const res = await fetch("/api/export_excel", {
+    const res = await fetch("./api/export_excel", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -1080,7 +1085,7 @@ async function fetchMetaWithRetry(retries = 6) {
   let lastErr = null;
   for (let i = 0; i < retries; i++) {
     try {
-      const res = await fetch("/api/meta", { cache: "no-store" });
+      const res = await fetch("./api/meta", { cache: "no-store" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const meta = await res.json();
       if (meta && meta.bhav_dir !== undefined) return meta;

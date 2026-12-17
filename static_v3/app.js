@@ -40,7 +40,7 @@ function formatINRCompact(val) {
 async function init() {
   bindEvents();
   try {
-    const res = await fetch("/api/meta");
+    const res = await fetch("./api/meta");
     const meta = await res.json();
     applyMeta(meta);
   } catch (err) {
@@ -50,6 +50,11 @@ async function init() {
 
 function applyMeta(meta) {
   state.meta = meta;
+  if (meta.warning) {
+    showError(meta.warning);
+  } else {
+    hideError();
+  }
   state.symbols = meta.symbols || [];
   state.tradingDates = meta.trading_dates || [];
   state.presets = meta.presets || [];
@@ -260,7 +265,7 @@ function bindEvents() {
     e.preventDefault();
     const pathVal = el("bhavPathInput").value.trim();
     try {
-      const res = await fetch("/api/path", {
+      const res = await fetch("./api/path", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ bhav_dir: pathVal }),
@@ -412,7 +417,7 @@ async function runBacktest() {
       rec_r2_cap: parseInt(el("recCapSelect").value || "4", 10),
     };
 
-    const startRes = await fetch("/api/backtest_start", {
+    const startRes = await fetch("./api/backtest_start", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -427,7 +432,7 @@ async function runBacktest() {
     while (job.status === "running") {
       updateProgressUI(job.pct, job.message);
       await new Promise((r) => setTimeout(r, 200));
-      const stRes = await fetch(`/api/backtest_status?job_id=${encodeURIComponent(job.job_id)}`);
+      const stRes = await fetch(`./api/backtest_status?job_id=${encodeURIComponent(job.job_id)}`);
       job = await stRes.json();
       if (!stRes.ok || job.status === "error" || job.error) {
         showError(job.error || "Backtest failed.");

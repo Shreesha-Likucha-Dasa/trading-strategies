@@ -125,6 +125,131 @@ class TestBacktesterV3(unittest.TestCase):
             aw_server.shutdown()
             aw_server.server_close()
 
+    def test_edgedeck_subpath_and_missing_bhavdir(self) -> None:
+        import http.client
+        import socket
+        import subprocess
+        import sys
+        import tempfile
+        import time
+
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            missing_dir = os.path.join(tmpdir, "missing_bhav")
+            cache_db = os.path.join(tmpdir, "cache.sqlite")
+            env = {
+                **os.environ,
+                "PORT": str(port),
+                "BASE_PATH": "/straddle-v3",
+                "BHAV_DIR": missing_dir,
+                "STRADDLE_CACHE_DB": cache_db,
+            }
+            proc = subprocess.Popen(
+                [sys.executable, os.path.join(BASE_DIR, "app_v3.py"), "--no-browser"],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+            try:
+                # Wait for HTTP server to accept connections
+                deadline = time.time() + 10.0
+                while time.time() < deadline:
+                    try:
+                        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=1.0)
+                        conn.request("GET", "/straddle-v3/api/health")
+                        resp = conn.getresponse()
+                        body = resp.read().decode("utf-8")
+                        conn.close()
+                        if resp.status == 200:
+                            self.assertEqual(json.loads(body)["base_path"], "/straddle-v3")
+                            break
+                    except OSError:
+                        time.sleep(0.1)
+                else:
+                    out = proc.stdout.read() if proc.stdout else ""
+                    self.fail(f"app_v3.py did not start in time. Output:\n{out}")
+
+                # 1. Exact subpath without trailing slash redirects to trailing slash
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3.0)
+                conn.request("GET", "/straddle-v3")
+                r_redir = conn.getresponse()
+                r_redir.read()
+                conn.close()
+                self.assertEqual(r_redir.status, 302)
+                self.assertEqual(r_redir.getheader("Location"), "/straddle-v3/")
+
+                # 2. Trailing slash serves HTML with relative asset paths
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/straddle-v3/") as resp:
+                    html = resp.read().decode("utf-8")
+                    self.assertIn('href="./styles.css"', html)
+                    self.assertIn('src="./app.js"', html)
+
+                # 3. Static assets load under subpath
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/straddle-v3/styles.css") as resp:
+                    self.assertEqual(resp.status, 200)
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/straddle-v3/app.js") as resp:
+                    js = resp.read().decode("utf-8")
+                    self.assertIn('fetch("./api/meta")', js)
+
+                # 4. Graceful meta when BHAV_DIR does not exist yet
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/straddle-v3/api/meta") as resp:
+                    meta = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(meta["total_files"], 0)
+                    self.assertIn("warning", meta)
+
+                # 5. Switch folder via /api/path under subpath and run async backtest job
+                req_path = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/straddle-v3/api/path",
+                    data=json.dumps({"bhav_dir": BHAV_2026}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_path) as resp:
+                    updated_meta = json.loads(resp.read().decode("utf-8"))
+                    self.assertGreater(updated_meta["total_files"], 0)
+                    self.assertNotIn("warning", updated_meta)
+
+                # 6. Run async backtest job via /api/backtest_start + /api/backtest_status under subpath
+                req_start = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/straddle-v3/api/backtest_start",
+                    data=json.dumps({
+                        "scope": "single",
+                        "symbol": "NIFTY",
+                        "side": "short",
+                        "from_month": "2026-10",
+                        "to_month": "2026-11",
+                        "lots": 1,
+                        "sl_mult": 0.75,
+                        "use_sl": True,
+                        "entry_timing": "dte",
+                        "dte_target": 7,
+                        "profit_target_pct": 40.0,
+                    }).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_start) as resp:
+                    job = json.loads(resp.read().decode("utf-8"))
+                deadline = time.time() + 45.0
+                while job.get("status") == "running" and time.time() < deadline:
+                    time.sleep(0.1)
+                    with urllib.request.urlopen(
+                        f"http://127.0.0.1:{port}/straddle-v3/api/backtest_status?job_id={job['job_id']}"
+                    ) as resp:
+                        job = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(job.get("status"), "done")
+                self.assertEqual(job["result"]["summary"]["total_trades"], 2)
+                self.assertGreater(job["result"]["summary"]["net_pnl"], 0)
+            finally:
+                proc.terminate()
+                proc.wait(timeout=5)
+                if proc.stdout:
+                    proc.stdout.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -98,7 +98,7 @@ function summarizeLegShort(leg, idx) {
 async function init() {
   bindEvents();
   try {
-    const res = await fetch("/api/meta");
+    const res = await fetch("./api/meta");
     const meta = await res.json();
     applyMeta(meta);
   } catch (err) {
@@ -112,6 +112,11 @@ function applyMeta(meta, preserveSelection = false) {
   const prevPreset = preserveSelection ? el("presetSelect").value : null;
 
   state.meta = meta;
+  if (meta.warning) {
+    showError(meta.warning);
+  } else {
+    hideError();
+  }
   state.symbols = meta.symbols || [];
   state.tradingDates = meta.dates || meta.trading_dates || [];
   state.presets = meta.presets || [];
@@ -520,14 +525,14 @@ function bindEvents() {
     el("syncStatusBanner").classList.add("hidden");
     updateSyncProgressUI(5, "Checking local Bhavcopy folder...");
     try {
-      const startRes = await fetch("/api/refresh_sync_start", { method: "POST", body: "{}" });
+      const startRes = await fetch("./api/refresh_sync_start", { method: "POST", body: "{}" });
       let job = await startRes.json();
       if (!startRes.ok || job.error) throw new Error(job.error || "Sync start failed");
 
       while (job.status === "running") {
         updateSyncProgressUI(job.pct, job.message);
         await new Promise((r) => setTimeout(r, 250));
-        const stRes = await fetch(`/api/refresh_sync_status?job_id=${encodeURIComponent(job.job_id)}`);
+        const stRes = await fetch(`./api/refresh_sync_status?job_id=${encodeURIComponent(job.job_id)}`);
         job = await stRes.json();
         if (!stRes.ok || job.status === "error" || job.error) {
           throw new Error(job.error || "Sync failed");
@@ -558,7 +563,7 @@ function bindEvents() {
     e.preventDefault();
     const pathVal = el("bhavPathInput").value.trim();
     try {
-      const res = await fetch("/api/path", {
+      const res = await fetch("./api/path", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ bhav_dir: pathVal }),
@@ -739,7 +744,7 @@ async function runBacktest() {
       legs: state.legs.map((lg) => ({ ...lg })),
     };
 
-    const startRes = await fetch("/api/backtest_start", {
+    const startRes = await fetch("./api/backtest_start", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -754,7 +759,7 @@ async function runBacktest() {
     while (job.status === "running") {
       updateProgressUI(job.pct, job.message);
       await new Promise((r) => setTimeout(r, 200));
-      const stRes = await fetch(`/api/backtest_status?job_id=${encodeURIComponent(job.job_id)}`);
+      const stRes = await fetch(`./api/backtest_status?job_id=${encodeURIComponent(job.job_id)}`);
       job = await stRes.json();
       if (!stRes.ok || job.status === "error" || job.error) {
         showError(job.error || "Backtest failed.");
@@ -791,7 +796,7 @@ async function exportExcel(btn) {
   btn.disabled = true;
   btn.textContent = "Exporting...";
   try {
-    const res = await fetch("/api/export_excel", {
+    const res = await fetch("./api/export_excel", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ result: state.lastResult, legs: state.legs }),
