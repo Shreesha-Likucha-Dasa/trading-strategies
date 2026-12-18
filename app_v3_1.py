@@ -34,6 +34,7 @@ from bhav_downloader import (
     NseArchiveClient as _NseArchiveClient,
     get_bhavcopy_urls as _get_bhavcopy_urls,
     is_valid_bhav_zip as _is_valid_bhav_zip,
+    plan_sync_weekdays as _plan_sync_weekdays,
 )
 from bhavcopy_loader import BhavcopyStore
 from cache_store import DEFAULT_CACHE_DB, PersistentCache, make_backtest_cache_key
@@ -357,24 +358,12 @@ class AppStateV3_1:
 
         target_end = end_date or date.today()
         dates_sorted = sorted(idx.files_by_date.keys()) if (idx and idx.files_by_date) else []
-        latest_existing: Optional[date] = None
-        if dates_sorted:
-            try:
-                latest_existing = datetime.strptime(dates_sorted[-1], "%Y-%m-%d").date()
-            except ValueError:
-                latest_existing = None
-
-        start_d = (latest_existing + timedelta(days=1)) if latest_existing else (target_end - timedelta(days=10))
-        floor_d = target_end - timedelta(days=max(7, int(max_lookback_days)))
-        if start_d < floor_d:
-            start_d = floor_d
-
-        weekdays: List[date] = []
-        cur = start_d
-        while cur <= target_end:
-            if cur.weekday() < 5:
-                weekdays.append(cur)
-            cur += timedelta(days=1)
+        weekdays, latest_existing = _plan_sync_weekdays(
+            dates_sorted,
+            target_end,
+            default_initial_days=10,
+            gap_lookback_days=max(365, int(max_lookback_days)),
+        )
 
         if not weekdays:
             msg = (

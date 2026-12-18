@@ -16,6 +16,7 @@ import zipfile
 
 import requests
 
+from bhav_downloader import plan_sync_weekdays
 from .store import SignalDataStore
 
 UDIFF_SWITCH_DATE = date(2024, 7, 8)
@@ -125,28 +126,12 @@ def sync_missing_bhavcopies(
 
     target_end = end_date or date.today()
     dates_sorted = sorted(idx.files_by_date.keys()) if (idx and idx.files_by_date) else []
-    latest_existing: Optional[date] = None
-    if dates_sorted:
-        try:
-            latest_existing = datetime.strptime(dates_sorted[-1], "%Y-%m-%d").date()
-        except ValueError:
-            latest_existing = None
-
-    if latest_existing is not None:
-        start_d = latest_existing + timedelta(days=1)
-    else:
-        start_d = target_end - timedelta(days=10)
-
-    floor_d = target_end - timedelta(days=max(7, int(max_lookback_days)))
-    if start_d < floor_d:
-        start_d = floor_d
-
-    weekdays: List[date] = []
-    cur = start_d
-    while cur <= target_end:
-        if cur.weekday() < 5:
-            weekdays.append(cur)
-        cur += timedelta(days=1)
+    weekdays, latest_existing = plan_sync_weekdays(
+        dates_sorted,
+        target_end,
+        default_initial_days=10,
+        gap_lookback_days=max(365, int(max_lookback_days)),
+    )
 
     if not weekdays:
         msg = (

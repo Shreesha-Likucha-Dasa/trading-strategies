@@ -297,7 +297,8 @@ def build_mobile_db(
             _trim_heap()
 
         final_months = sorted({r[0] for r in mob_conn.execute("SELECT DISTINCT ym FROM month_blobs").fetchall()})
-        final_dates = sorted(merged_dates)
+        final_months_set = set(final_months)
+        final_dates = sorted(d for d in merged_dates if len(d) >= 7 and d[:7] in final_months_set)
         months_list = [{"key": ym, "label": _month_label(ym)} for ym in final_months]
         known_sym_map = {str(s["symbol"]): dict(s) for s in (idx.symbols or [])}
         symbols_objs = [_classify_sym(sym, known_sym_map) for sym in sorted(merged_syms)]

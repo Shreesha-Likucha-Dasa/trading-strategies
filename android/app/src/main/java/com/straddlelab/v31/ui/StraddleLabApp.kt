@@ -38,6 +38,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -107,8 +108,15 @@ fun StraddleLabApp(
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { vm.refreshPermissionAndLoad() }) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh /sdcard DB", tint = LabColors.Text)
+                    IconButton(
+                        onClick = { vm.onRefreshClicked() },
+                        enabled = !vm.isSyncing && !vm.isRunning,
+                    ) {
+                        Icon(
+                            Icons.Rounded.Refresh,
+                            contentDescription = if (vm.downloadOnRefresh) "Refresh & Sync Bhavcopy till today" else "Rescan /sdcard DB",
+                            tint = if (vm.isSyncing) LabColors.Blue else LabColors.Text,
+                        )
                     }
                     IconButton(onClick = { showDbSheet = true }) {
                         Icon(Icons.Rounded.FolderOpen, contentDescription = "Database Setup", tint = LabColors.Blue)
@@ -125,6 +133,94 @@ fun StraddleLabApp(
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (vm.isSyncing) {
+                item(key = "sync_progress_card") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(LabColors.BlueBg, RoundedCornerShape(12.dp))
+                            .border(1.dp, LabColors.Blue.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Syncing NSE Bhavcopy (${vm.syncPct}%)",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = LabColors.Blue,
+                            )
+                            TextButton(
+                                onClick = { vm.cancelSync() },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Text("Cancel", fontSize = 12.sp, color = LabColors.Red)
+                            }
+                        }
+                        LinearProgressIndicator(
+                            progress = { vm.syncPct / 100f },
+                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
+                            color = LabColors.Blue,
+                            trackColor = LabColors.Surface,
+                        )
+                        Text(
+                            vm.syncMsg,
+                            fontSize = 11.5.sp,
+                            color = LabColors.Text,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            } else if (!vm.syncBannerText.isNullOrBlank()) {
+                item(key = "sync_status_banner") {
+                    val isOk = vm.syncBannerStatus == "downloaded"
+                    val isWarn = vm.syncBannerStatus in setOf("partial", "offline", "cancelled")
+                    val bg = when {
+                        isOk -> LabColors.GreenBg
+                        isWarn -> LabColors.AmberBg
+                        else -> LabColors.BlueBg
+                    }
+                    val borderCol = when {
+                        isOk -> LabColors.Green.copy(alpha = 0.35f)
+                        isWarn -> Color(0xFFFDE68A)
+                        else -> LabColors.Blue.copy(alpha = 0.30f)
+                    }
+                    val fg = when {
+                        isOk -> LabColors.Green
+                        isWarn -> LabColors.Amber
+                        else -> LabColors.Blue
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(bg, RoundedCornerShape(10.dp))
+                            .border(1.dp, borderCol, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            vm.syncBannerText!!,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = fg,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(
+                            onClick = { vm.dismissSyncBanner() },
+                            modifier = Modifier.size(24.dp),
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = fg, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+
             if (meta == null) {
                 item(key = "db_missing_banner") {
                     Column(
@@ -137,15 +233,20 @@ fun StraddleLabApp(
                     ) {
                         Text("Offline SQLite DB Needed", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = LabColors.Amber)
                         Text(
-                            "Run python3 android/preprocess_mobile_db.py on PC and push mobile_straddle.sqlite to /sdcard/StraddleLab/, or import the .sqlite file directly.",
+                            "Download recent Bhavcopy directly from NSE, push mobile_straddle.sqlite to /sdcard/StraddleLab/, or import the .sqlite file.",
                             fontSize = 12.sp,
                             color = LabColors.Text,
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Button(
+                                onClick = { vm.syncBhavcopyToToday(gapLookbackDays = 365L) },
+                                enabled = !vm.isSyncing,
+                                colors = ButtonDefaults.buttonColors(containerColor = LabColors.Accent),
+                                shape = RoundedCornerShape(8.dp),
+                            ) { Text("Download Recent NSE Data", fontSize = 12.sp) }
                             if (!vm.hasStoragePerm) {
-                                Button(
+                                OutlinedButton(
                                     onClick = onGrantStoragePermission,
-                                    colors = ButtonDefaults.buttonColors(containerColor = LabColors.Accent),
                                     shape = RoundedCornerShape(8.dp),
                                 ) { Text("Allow /sdcard Access", fontSize = 12.sp) }
                             }
@@ -445,6 +546,13 @@ fun StraddleLabApp(
             dbPath = vm.dbPath,
             statusText = vm.dbStatusMessage,
             hasStoragePerm = vm.hasStoragePerm,
+            downloadOnRefresh = vm.downloadOnRefresh,
+            isSyncing = vm.isSyncing,
+            detectedGaps = vm.detectedGaps,
+            onToggleDownloadOnRefresh = { vm.setDownloadOnRefreshEnabled(it) },
+            onSyncTillToday = { vm.syncBhavcopyToToday(gapLookbackDays = 365L) },
+            onFillAllGaps = { vm.syncBhavcopyToToday(gapLookbackDays = null) },
+            onDownloadDateRange = { s, e -> vm.syncDateRange(s, e) },
             onGrantStoragePerm = onGrantStoragePermission,
             onPickFile = onPickDbFile,
             onApplyCustomPath = { p -> vm.loadDatabaseAtPath(p, savePref = true) },

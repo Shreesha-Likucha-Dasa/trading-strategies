@@ -47,6 +47,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.straddlelab.v31.data.BhavSyncPlanner
+import com.straddlelab.v31.data.GapRange
 import com.straddlelab.v31.data.MonthItem
 import com.straddlelab.v31.data.StorageHelper
 import com.straddlelab.v31.data.StrategyLeg
@@ -594,6 +596,13 @@ fun DbSetupSheet(
     dbPath: String,
     statusText: String,
     hasStoragePerm: Boolean,
+    downloadOnRefresh: Boolean,
+    isSyncing: Boolean,
+    detectedGaps: List<GapRange>,
+    onToggleDownloadOnRefresh: (Boolean) -> Unit,
+    onSyncTillToday: () -> Unit,
+    onFillAllGaps: () -> Unit,
+    onDownloadDateRange: (String, String) -> Unit,
     onGrantStoragePerm: () -> Unit,
     onPickFile: () -> Unit,
     onApplyCustomPath: (String) -> Unit,
@@ -602,15 +611,21 @@ fun DbSetupSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var pathEdit by remember(dbPath) { mutableStateOf(dbPath) }
+    val todayIst = remember { BhavSyncPlanner.todayIst() }
+    var dlFrom by remember { mutableStateOf(todayIst.minusDays(30).toString()) }
+    var dlTo by remember { mutableStateOf(todayIst.toString()) }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = LabColors.Surface) {
         Column(
             modifier = Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Offline Database Setup (APK + /sdcard)", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = LabColors.Text)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Database & NSE Bhavcopy Sync", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = LabColors.Text)
+                TextButton(onClick = onDismiss) { Text("Close") }
+            }
             Text(
-                "Uses the DB bundled inside the APK by default, and automatically switches to /sdcard/StraddleLab/mobile_straddle.sqlite whenever an updated DB is placed on /sdcard.",
+                "Works offline with /sdcard or APK-bundled SQLite DB, and can download NSE F&O Bhavcopy up to today to update your DB directly on mobile.",
                 fontSize = 12.5.sp,
                 color = LabColors.TextMuted,
             )
@@ -628,6 +643,102 @@ fun DbSetupSheet(
                 }
             }
 
+            // Online NSE Bhavcopy Sync Section
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(LabColors.BlueBg, RoundedCornerShape(10.dp))
+                    .border(1.dp, LabColors.Blue.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("Online NSE Bhavcopy Sync", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = LabColors.Blue)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Download till today on Refresh", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = LabColors.Text)
+                        Text(
+                            "When enabled, tapping ↻ fetches missing NSE Bhavcopy up to today and updates DB (including missed months).",
+                            fontSize = 11.sp,
+                            color = LabColors.TextMuted,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Switch(checked = downloadOnRefresh, onCheckedChange = onToggleDownloadOnRefresh)
+                }
+
+                Button(
+                    onClick = { onSyncTillToday(); onDismiss() },
+                    enabled = !isSyncing,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = LabColors.Accent),
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text("↻ Sync & Update DB Till Today ($todayIst)")
+                }
+
+                if (detectedGaps.isNotEmpty()) {
+                    val gapPreview = detectedGaps.take(3).joinToString(", ") { "${it.start}..${it.end}" }
+                    val moreTxt = if (detectedGaps.size > 3) " (+${detectedGaps.size - 3} more)" else ""
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(LabColors.AmberBg, RoundedCornerShape(8.dp))
+                            .border(1.dp, Color(0xFFFDE68A), RoundedCornerShape(8.dp))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            "Detected ${detectedGaps.size} missing date gap(s): $gapPreview$moreTxt",
+                            fontSize = 11.5.sp,
+                            color = LabColors.Amber,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        OutlinedButton(
+                            onClick = { onFillAllGaps(); onDismiss() },
+                            enabled = !isSyncing,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(8.dp),
+                        ) {
+                            Text("Fill All Missing In-Between Months/Gaps", fontSize = 12.sp)
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = LabColors.Blue.copy(alpha = 0.2f))
+                Text("Download Specific Date Range", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = LabColors.Text)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = dlFrom,
+                        onValueChange = { dlFrom = it },
+                        label = { Text("From (YYYY-MM-DD)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = dlTo,
+                        onValueChange = { dlTo = it },
+                        label = { Text("To (YYYY-MM-DD)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                OutlinedButton(
+                    onClick = { onDownloadDateRange(dlFrom, dlTo); onDismiss() },
+                    enabled = !isSyncing,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text("Download Date Range & Merge into DB", fontSize = 12.5.sp)
+                }
+            }
+
+            HorizontalDivider(color = LabColors.Border)
+
             if (!hasStoragePerm) {
                 Button(
                     onClick = onGrantStoragePerm,
@@ -635,7 +746,7 @@ fun DbSetupSheet(
                     colors = ButtonDefaults.buttonColors(containerColor = LabColors.Blue),
                     shape = RoundedCornerShape(10.dp),
                 ) {
-                    Text("Allow All Files Access (Read /sdcard Directly)")
+                    Text("Allow All Files Access (Read/Write /sdcard Directly)")
                 }
             }
 

@@ -9,10 +9,15 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.straddlelab.v31.data.AndroidSqliteReader
+import com.straddlelab.v31.data.AndroidWritableSqliteDb
 import com.straddlelab.v31.data.BacktestResult
+import com.straddlelab.v31.data.BhavSyncPlanner
 import com.straddlelab.v31.data.DbMetadata
+import com.straddlelab.v31.data.GapRange
+import com.straddlelab.v31.data.MobileDbUpdater
 import com.straddlelab.v31.data.StorageHelper
 import com.straddlelab.v31.data.StrategyLeg
+import com.straddlelab.v31.data.SyncOutcome
 import com.straddlelab.v31.data.V31Presets
 import com.straddlelab.v31.engine.BacktesterEngine
 import kotlinx.coroutines.Dispatchers
@@ -20,6 +25,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.time.LocalDate
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class BatchSortKey(val label: String) {
     NET_PNL("Net P&L"),
@@ -76,6 +83,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var lastResult by mutableStateOf<BacktestResult?>(null)
         private set
 
+    // Online Bhavcopy refresh/sync state
+    var downloadOnRefresh by mutableStateOf(StorageHelper.isDownloadOnRefreshEnabled(appContext))
+        private set
+    var isSyncing by mutableStateOf(false)
+        private set
+    var syncPct by mutableIntStateOf(0)
+        private set
+    var syncMsg by mutableStateOf("")
+        private set
+    var syncBannerStatus by mutableStateOf<String?>(null)
+        private set
+    var syncBannerText by mutableStateOf<String?>(null)
+        private set
+    var detectedGaps by mutableStateOf<List<GapRange>>(emptyList())
+        private set
+
     // Batch filter/sort state
     var batchSearch by mutableStateOf("")
     var batchSortKey by mutableStateOf(BatchSortKey.NET_PNL)
@@ -84,9 +107,162 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private set
 
     private var activeJob: Job? = null
+    private var syncJob: Job? = null
+    private val syncCancelFlag = AtomicBoolean(false)
 
     init {
         refreshPermissionAndLoad()
+    }
+
+    private fun applyLoadedMetadata(
+        path: String,
+        sourceLabel: String,
+        mtime: Long,
+        loaded: DbMetadata,
+        advanceToLatestIfAtEnd: Boolean = true,
+    ) {
+        val prevLastMonth = meta?.months?.lastOrNull()?.key
+        dbPath = path
+        dbSourceLabel = sourceLabel
+        loadedMtime = mtime
+        meta = loaded
+        detectedGaps = BhavSyncPlanner.detectGapStreaks(loaded.dates)
+        if (fromMonth.isBlank() || loaded.months.none { it.key == fromMonth }) {
+            fromMonth = loaded.months.firstOrNull()?.key ?: ""
+        }
+        val wasAtLatest = !prevLastMonth.isNullOrBlank() && toMonth == prevLastMonth
+        if (toMonth.isBlank() || loaded.months.none { it.key == toMonth } || (advanceToLatestIfAtEnd && wasAtLatest)) {
+            toMonth = loaded.months.lastOrNull()?.key ?: ""
+        }
+        if (loaded.symbols.none { it.symbol == selectedSymbol } && loaded.symbols.isNotEmpty()) {
+            selectedSymbol = loaded.symbols.first().symbol
+        }
+        dbStatusMessage = "$sourceLabel · ${loaded.fromMonth} – ${loaded.toMonth} · ${loaded.totalFiles}d · ${loaded.symbols.size} syms"
+    }
+
+    fun setDownloadOnRefreshEnabled(enabled: Boolean) {
+        downloadOnRefresh = enabled
+        StorageHelper.setDownloadOnRefreshEnabled(appContext, enabled)
+    }
+
+    fun dismissSyncBanner() {
+        syncBannerStatus = null
+        syncBannerText = null
+    }
+
+    fun onRefreshClicked() {
+        if (isSyncing) return
+        if (!downloadOnRefresh) {
+            refreshPermissionAndLoad()
+        } else {
+            syncBhavcopyToToday(gapLookbackDays = 365L)
+        }
+    }
+
+    fun cancelSync() {
+        syncCancelFlag.set(true)
+        syncMsg = "Cancelling after current step..."
+    }
+
+    fun syncBhavcopyToToday(gapLookbackDays: Long? = 365L) {
+        runSyncTask {
+            val resolved = StorageHelper.resolveBestDb(appContext)
+            val (writablePath, writableLabel) = StorageHelper.prepareWritableDbPath(appContext, resolved)
+            val outcome = AndroidWritableSqliteDb(writablePath).use { wdb ->
+                MobileDbUpdater.syncMissingToToday(
+                    db = wdb,
+                    gapLookbackDays = gapLookbackDays,
+                    politeDelay = true,
+                    onProgress = { done, total, msg ->
+                        val pct = ((done.toDouble() / total.coerceAtLeast(1)) * 100.0).toInt().coerceIn(0, 100)
+                        viewModelScope.launch(Dispatchers.Main) {
+                            syncPct = pct
+                            syncMsg = msg
+                        }
+                    },
+                    isCancelled = { syncCancelFlag.get() },
+                )
+            }
+            val loaded = AndroidSqliteReader(writablePath).use { it.getMetadata() }
+            Triple(outcome, Triple(writablePath, writableLabel, File(writablePath).lastModified()), loaded)
+        }
+    }
+
+    fun syncDateRange(startDateStr: String, endDateStr: String, overwriteExisting: Boolean = false) {
+        val startD = runCatching { LocalDate.parse(startDateStr.trim()) }.getOrElse {
+            errorMsg = "Invalid From Date '$startDateStr' (expected YYYY-MM-DD)."
+            return
+        }
+        val endD = runCatching { LocalDate.parse(endDateStr.trim()) }.getOrElse {
+            errorMsg = "Invalid To Date '$endDateStr' (expected YYYY-MM-DD)."
+            return
+        }
+        val today = BhavSyncPlanner.todayIst()
+        if (startD.isAfter(today)) {
+            errorMsg = "From Date ($startD) cannot be in the future."
+            return
+        }
+        if (endD.isBefore(startD)) {
+            errorMsg = "To Date ($endD) must be on or after From Date ($startD)."
+            return
+        }
+        runSyncTask {
+            val resolved = StorageHelper.resolveBestDb(appContext)
+            val (writablePath, writableLabel) = StorageHelper.prepareWritableDbPath(appContext, resolved)
+            val outcome = AndroidWritableSqliteDb(writablePath).use { wdb ->
+                MobileDbUpdater.syncDateRange(
+                    db = wdb,
+                    startDate = startD,
+                    endDate = endD,
+                    today = today,
+                    overwriteExisting = overwriteExisting,
+                    politeDelay = true,
+                    onProgress = { done, total, msg ->
+                        val pct = ((done.toDouble() / total.coerceAtLeast(1)) * 100.0).toInt().coerceIn(0, 100)
+                        viewModelScope.launch(Dispatchers.Main) {
+                            syncPct = pct
+                            syncMsg = msg
+                        }
+                    },
+                    isCancelled = { syncCancelFlag.get() },
+                )
+            }
+            val loaded = AndroidSqliteReader(writablePath).use { it.getMetadata() }
+            Triple(outcome, Triple(writablePath, writableLabel, File(writablePath).lastModified()), loaded)
+        }
+    }
+
+    private fun runSyncTask(
+        block: suspend () -> Triple<SyncOutcome, Triple<String, String, Long>, DbMetadata>,
+    ) {
+        if (isRunning) {
+            errorMsg = "Wait for or cancel the running backtest before refreshing the DB."
+            return
+        }
+        if (isSyncing) return
+        hasStoragePerm = StorageHelper.hasAllFilesAccess(appContext)
+        syncCancelFlag.set(false)
+        errorMsg = null
+        syncBannerStatus = null
+        syncBannerText = null
+        isSyncing = true
+        syncPct = 2
+        syncMsg = "Checking local DB & NSE archives..."
+
+        syncJob = viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching { block() }
+            }
+            isSyncing = false
+            res.onSuccess { (outcome, targetInfo, loaded) ->
+                val (wPath, wLabel, wMtime) = targetInfo
+                applyLoadedMetadata(wPath, wLabel, wMtime, loaded, advanceToLatestIfAtEnd = true)
+                syncBannerStatus = outcome.status
+                syncBannerText = outcome.summary
+            }.onFailure { err ->
+                errorMsg = "Sync failed: ${err.message ?: "Unknown error"}"
+            }
+        }
     }
 
     fun refreshPermissionAndLoad() {
@@ -103,20 +279,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             outcome.onSuccess { (resolved, loaded) ->
-                dbPath = resolved.path
-                dbSourceLabel = resolved.sourceLabel
-                loadedMtime = resolved.lastModified
-                meta = loaded
-                if (fromMonth.isBlank() || loaded.months.none { it.key == fromMonth }) {
-                    fromMonth = loaded.months.firstOrNull()?.key ?: ""
-                }
-                if (toMonth.isBlank() || loaded.months.none { it.key == toMonth }) {
-                    toMonth = loaded.months.lastOrNull()?.key ?: ""
-                }
-                if (loaded.symbols.none { it.symbol == selectedSymbol } && loaded.symbols.isNotEmpty()) {
-                    selectedSymbol = loaded.symbols.first().symbol
-                }
-                dbStatusMessage = "${resolved.sourceLabel} · ${loaded.fromMonth} – ${loaded.toMonth} · ${loaded.totalFiles}d · ${loaded.symbols.size} syms"
+                applyLoadedMetadata(resolved.path, resolved.sourceLabel, resolved.lastModified, loaded, advanceToLatestIfAtEnd = false)
             }.onFailure { err ->
                 meta = null
                 dbSourceLabel = "Not loaded"
@@ -162,19 +325,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             res.onSuccess { (mtime, loaded) ->
                 if (savePref) StorageHelper.saveDbPath(appContext, clean)
-                dbSourceLabel = if (clean.startsWith(appContext.filesDir.absolutePath)) "Imported" else "SDCard"
-                loadedMtime = mtime
-                meta = loaded
-                if (fromMonth.isBlank() || loaded.months.none { it.key == fromMonth }) {
-                    fromMonth = loaded.months.firstOrNull()?.key ?: ""
-                }
-                if (toMonth.isBlank() || loaded.months.none { it.key == toMonth }) {
-                    toMonth = loaded.months.lastOrNull()?.key ?: ""
-                }
-                if (loaded.symbols.none { it.symbol == selectedSymbol } && loaded.symbols.isNotEmpty()) {
-                    selectedSymbol = loaded.symbols.first().symbol
-                }
-                dbStatusMessage = "$dbSourceLabel · ${loaded.fromMonth} – ${loaded.toMonth} · ${loaded.totalFiles}d · ${loaded.symbols.size} syms"
+                val lbl = if (clean.startsWith(appContext.filesDir.absolutePath)) "Local DB" else "SDCard"
+                applyLoadedMetadata(clean, lbl, mtime, loaded, advanceToLatestIfAtEnd = false)
             }.onFailure { err ->
                 meta = null
                 dbStatusMessage = err.message ?: "Failed to load DB."
@@ -194,13 +346,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             res.onSuccess { (copied, mtime, loaded) ->
-                dbPath = copied
-                dbSourceLabel = "Imported"
-                loadedMtime = mtime
-                meta = loaded
+                applyLoadedMetadata(copied, "Local DB", mtime, loaded, advanceToLatestIfAtEnd = false)
                 fromMonth = loaded.months.firstOrNull()?.key ?: ""
                 toMonth = loaded.months.lastOrNull()?.key ?: ""
-                dbStatusMessage = "Imported · ${loaded.fromMonth} – ${loaded.toMonth} · ${loaded.totalFiles}d · ${loaded.symbols.size} syms"
             }.onFailure { err ->
                 errorMsg = "Import failed: ${err.message}"
                 dbStatusMessage = "Import failed"

@@ -355,6 +355,60 @@ class TestEdgeDeckAllApps(unittest.TestCase):
                 self.assertEqual(job.get("status"), "done")
                 self.assertEqual(job["result"]["meta"]["total_files"], 2)
 
+    def test_sync_missing_does_not_skip_inbetween_months(self) -> None:
+        from datetime import date
+        from app_v3_1 import AppStateV3_1
+        from bhav_downloader import plan_sync_weekdays
+
+        # Case 1: Gap > 60 days from latest_existing must NOT clamp/skip intermediate months
+        planned_tail, latest = plan_sync_weekdays(["2026-08-28"], end_date=date(2026, 12, 18))
+        self.assertEqual(latest, date(2026, 8, 28))
+        months_tail = sorted({d.strftime("%Y-%m") for d in planned_tail})
+        self.assertEqual(months_tail, ["2026-08", "2026-09", "2026-10", "2026-11", "2026-12"])
+
+        # Case 2: Missing in-between month (2026-09 & 2026-10) when 2026-08 and 2026-11 exist
+        existing = ["2026-08-28"] + [
+            f"2026-11-{day:02d}"
+            for day in range(2, 31)
+            if date(2026, 11, day).weekday() < 5
+        ]
+        planned_gap, _ = plan_sync_weekdays(existing, end_date=date(2026, 12, 18))
+        months_gap = sorted({d.strftime("%Y-%m") for d in planned_gap})
+        self.assertIn("2026-09", months_gap)
+        self.assertIn("2026-10", months_gap)
+        self.assertIn("2026-12", months_gap)
+
+        # Case 3: AppStateV3_1.sync_missing_bhavcopies heals >60d gap and intermediate missing month
+        sample_csv = (
+            "TradDt,BizDt,Sgmt,Src,FinInstrmTp,FinInstrmId,ISIN,TckrSymb,SctySrs,XpryDt,FininstrmActlXpryDt,"
+            "StrkPric,OptnTp,FinInstrmNm,OpnPric,HghPric,LwPric,ClsPric,LastPric,PrvsClsgPric,UndrlygPric,"
+            "SttlmPric,OpnIntrst,ChngInOpnIntrst,TtlTradgVol,TtlTrfVal,TtlNbOfTxsExctd,SsnId,NewBrdLotQty,Rmks\n"
+            "2026-08-28,2026-08-28,FO,NSE,IDO,1,,NIFTY,,2026-12-29,2026-12-29,25600,CE,NIFTY26DEC25600CE,210,220,190,205,205,200,25610,205,100000,1000,50000,1000000,100,F1,75,\n"
+            "2026-08-28,2026-08-28,FO,NSE,IDO,2,,NIFTY,,2026-12-29,2026-12-29,25600,PE,NIFTY26DEC25600PE,200,215,185,195,195,190,25610,195,100000,1000,50000,1000000,100,F1,75,\n"
+        )
+
+        def make_zip(dt_iso: str) -> bytes:
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr(f"BhavCopy_{dt_iso}.csv", sample_csv.replace("2026-08-28", dt_iso))
+            return buf.getvalue()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bhav_dir = os.path.join(tmpdir, "bhav")
+            os.makedirs(os.path.join(bhav_dir, "2026", "08"), exist_ok=True)
+            with open(os.path.join(bhav_dir, "2026", "08", "2026-08-28_fo_bhavcopy.zip"), "wb") as f:
+                f.write(make_zip("2026-08-28"))
+
+            st = AppStateV3_1(bhav_dir, cache_db_path=os.path.join(tmpdir, "v31.sqlite"))
+            res = st.sync_missing_bhavcopies(
+                end_date=date(2026, 12, 4),
+                downloader=lambda d: ("ok", make_zip(d.isoformat()), "UDiFF"),
+                polite_delay=False,
+            )
+            self.assertEqual(res["status"], "downloaded")
+            dl_months = sorted({d[:7] for d in res["downloaded_dates"]})
+            self.assertEqual(dl_months, ["2026-08", "2026-09", "2026-10", "2026-11", "2026-12"])
+
 
 if __name__ == "__main__":
     unittest.main()

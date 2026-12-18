@@ -22,9 +22,21 @@ object StorageHelper {
     private const val PREFS_NAME = "straddle_lab_prefs"
     private const val KEY_DB_PATH = "custom_db_path"
     private const val KEY_BUNDLED_ASSET_SIZE = "bundled_asset_size"
+    private const val KEY_DOWNLOAD_ON_REFRESH = "download_on_refresh"
     const val DEFAULT_SUBDIR = "StraddleLab"
     const val DEFAULT_FILENAME = "mobile_straddle.sqlite"
     const val BUNDLED_FILENAME = "bundled_mobile_straddle.sqlite"
+
+    fun isDownloadOnRefreshEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_DOWNLOAD_ON_REFRESH, true)
+
+    fun setDownloadOnRefreshEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_DOWNLOAD_ON_REFRESH, enabled)
+            .apply()
+    }
 
     fun candidateSdcardPaths(context: Context): List<String> {
         val sdRoot = Environment.getExternalStorageDirectory().absolutePath
@@ -125,24 +137,96 @@ object StorageHelper {
     }
 
     fun resolveBestDb(context: Context): ResolvedDb? {
-        // 1. Always prefer any readable DB on /sdcard/ first so manual pushes immediately override bundled DB
+        var sdCandidate: ResolvedDb? = null
         for (p in candidateSdcardPaths(context)) {
             val f = File(p)
             if (f.isFile && f.canRead() && f.length() > 4096) {
-                return ResolvedDb(f.absolutePath, "SDCard", f.lastModified())
+                sdCandidate = ResolvedDb(f.absolutePath, "SDCard", f.lastModified())
+                break
             }
         }
-        // 2. Next check SAF-imported DB in app storage
         val imported = File(context.filesDir, DEFAULT_FILENAME)
-        if (imported.isFile && imported.canRead() && imported.length() > 4096) {
-            return ResolvedDb(imported.absolutePath, "Imported", imported.lastModified())
+        val localCandidate = if (imported.isFile && imported.canRead() && imported.length() > 4096) {
+            ResolvedDb(imported.absolutePath, "Local DB", imported.lastModified())
+        } else {
+            null
         }
+
+        // Prefer whichever of SDCard or Local DB is newer so manual adb pushes win immediately,
+        // while in-app downloaded updates in filesDir aren't clobbered by an older /sdcard copy.
+        if (sdCandidate != null && localCandidate != null) {
+            return if (sdCandidate.lastModified >= localCandidate.lastModified) sdCandidate else localCandidate
+        }
+        if (sdCandidate != null) return sdCandidate
+        if (localCandidate != null) return localCandidate
+
         // 3. Fallback to initial DB bundled inside the APK
         val bundled = ensureBundledDbExtracted(context)
         if (bundled != null && bundled.isFile && bundled.canRead() && bundled.length() > 4096) {
             return ResolvedDb(bundled.absolutePath, "APK Bundled", bundled.lastModified())
         }
         return null
+    }
+
+    private fun copyFileAtomic(src: File, dest: File) {
+        dest.parentFile?.mkdirs()
+        val tmp = File(dest.parentFile, "${dest.name}.tmp")
+        src.inputStream().use { input ->
+            FileOutputStream(tmp).use { output ->
+                val buf = ByteArray(512 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    output.write(buf, 0, n)
+                }
+                output.flush()
+            }
+        }
+        if (dest.exists()) dest.delete()
+        if (!tmp.renameTo(dest)) {
+            tmp.copyTo(dest, overwrite = true)
+            tmp.delete()
+        }
+    }
+
+    /**
+     * Return a writable (dbPath, sourceLabel) target.
+     * - Writable /sdcard DBs are updated in place.
+     * - APK Bundled DBs are copied into filesDir/mobile_straddle.sqlite first so asset checks never revert updates.
+     * - If no DB exists yet, creates one in /sdcard (if All Files Access granted) or filesDir.
+     */
+    fun prepareWritableDbPath(context: Context, activeResolved: ResolvedDb?): Pair<String, String> {
+        if (activeResolved == null) {
+            if (hasAllFilesAccess(context)) {
+                val sdFile = File(defaultSuggestedSdcardPath())
+                sdFile.parentFile?.mkdirs()
+                if (sdFile.parentFile?.canWrite() == true) {
+                    return sdFile.absolutePath to "SDCard"
+                }
+            }
+            val localFile = File(context.filesDir, DEFAULT_FILENAME)
+            return localFile.absolutePath to "Local DB"
+        }
+
+        if (activeResolved.sourceLabel == "SDCard") {
+            val f = File(activeResolved.path)
+            if (f.canWrite() && f.parentFile?.canWrite() == true) {
+                return f.absolutePath to "SDCard"
+            }
+            val dest = File(context.filesDir, DEFAULT_FILENAME)
+            copyFileAtomic(f, dest)
+            return dest.absolutePath to "Local DB"
+        }
+
+        if (activeResolved.sourceLabel == "APK Bundled") {
+            val dest = File(context.filesDir, DEFAULT_FILENAME)
+            if (!dest.isFile || dest.length() <= 4096) {
+                copyFileAtomic(File(activeResolved.path), dest)
+            }
+            return dest.absolutePath to "Local DB"
+        }
+
+        return activeResolved.path to "Local DB"
     }
 
     fun copyPickedUriToAppStorage(context: Context, uri: Uri): String {

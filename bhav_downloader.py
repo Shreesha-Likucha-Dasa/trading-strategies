@@ -8,7 +8,7 @@ import io
 import os
 import random
 import time
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import urllib.error
 import urllib.request
 import zipfile
@@ -64,6 +64,73 @@ def parse_iso_date(raw: Any, label: str = "date") -> date:
         return datetime.strptime(s, "%Y-%m-%d").date()
     except ValueError as exc:
         raise ValueError(f"Invalid {label} '{s}' (expected YYYY-MM-DD).") from exc
+
+
+def plan_sync_weekdays(
+    existing_dates: Sequence[str],
+    end_date: Optional[date] = None,
+    *,
+    default_initial_days: int = 10,
+    gap_lookback_days: Optional[int] = 365,
+    min_gap_weekdays: int = 3,
+) -> Tuple[List[date], Optional[date]]:
+    """Plan missing weekdays up to end_date without skipping in-between months or tail gaps."""
+    target_end = end_date or date.today()
+    parsed: List[date] = []
+    seen = set()
+    for raw in existing_dates:
+        try:
+            d = datetime.strptime(str(raw).strip(), "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        if d <= target_end and d not in seen:
+            seen.add(d)
+            parsed.append(d)
+    parsed.sort()
+
+    if not parsed:
+        start_d = target_end - timedelta(days=max(1, int(default_initial_days)))
+        weekdays: List[date] = []
+        cur = start_d
+        while cur <= target_end:
+            if cur.weekday() < 5:
+                weekdays.append(cur)
+            cur += timedelta(days=1)
+        return weekdays, None
+
+    latest_existing = parsed[-1]
+    existing_set = set(parsed)
+    planned: List[date] = []
+
+    # 1. Detect missing in-between months / >=3 consecutive missing weekdays inside gap window
+    first_d = parsed[0]
+    gap_start = (
+        first_d
+        if gap_lookback_days is None
+        else max(first_d, target_end - timedelta(days=max(7, int(gap_lookback_days))))
+    )
+    streak: List[date] = []
+    cur = gap_start
+    while cur <= latest_existing:
+        if cur.weekday() < 5:
+            if cur not in existing_set:
+                streak.append(cur)
+            else:
+                if len(streak) >= max(1, int(min_gap_weekdays)):
+                    planned.extend(streak)
+                streak.clear()
+        cur += timedelta(days=1)
+    if len(streak) >= max(1, int(min_gap_weekdays)):
+        planned.extend(streak)
+
+    # 2. Check all weekdays strictly after latest_existing up to target_end (no forward truncation)
+    cur = latest_existing + timedelta(days=1)
+    while cur <= target_end:
+        if cur.weekday() < 5:
+            planned.append(cur)
+        cur += timedelta(days=1)
+
+    return planned, latest_existing
 
 
 class NseArchiveClient:
